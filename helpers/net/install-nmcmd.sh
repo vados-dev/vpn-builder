@@ -249,6 +249,7 @@ nm_cmd() {
         nmexport)          [ $# -eq 0 ] && { err "nmexport требует <имя-соединения>"; usage; exit 2; }; run_cmd "$nm_exec" connection export "$1" ;;
         nmup)              [ $# -eq 0 ] && { err "nmup требует <имя-соединения>"; usage; exit 2; }; input_cmd -- "$nm_exec" connection up "$1" ;;
         nmdown)            [ $# -eq 0 ] && { err "nmdown требует <имя-соединения>"; usage; exit 2; }; confirm "Опустить соединение '$1'?" "n" && input_cmd -- "$nm_exec" connection down "$1" ;;
+        nmdel)             [ $# -eq 0 ] && { err "nmdel требует <имя-соединения>"; usage; exit 2; }; confirm "Удалить соединение '$1'?" "n" && input_cmd -- "$nm_exec" connection delete "$1" ;;
         nmls)              run_cmd "$nm_exec" connection show "$@" ;;
         nmshow)            [ $# -eq 0 ] && { err "nmshow требует <имя-соединения>"; usage; exit 2; }; run_cmd "$nm_exec" connection show "$1" ;;
         nmget)             [ $# -lt 2 ] && { err "nmget требует <свойство> <имя-соединения>"; usage; exit 2; }; run_cmd "$nm_exec" -g "$1" connection show "$2" ;;
