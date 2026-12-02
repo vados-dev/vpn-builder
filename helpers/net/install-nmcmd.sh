@@ -245,15 +245,15 @@ nm_cmd() {
     [ "$1" = "--version" ] && { echo "${PROGRAM} ${VERSION}"; exit 0; }
     case "${me_name}" in
         nmcmd)             run_cmd "$nm_exec" "$@" ;;
-        nmimport) [ $# -lt 2 ] && { err "nmimport требует <тип> <файл>"; usage; exit 2; }; input_cmd -- "$nm_exec" connection import type "$1" file "$2" ;;
-        nmexport)          [ $# -eq 0 ] && { err "nmexport требует <имя-соединения>"; usage; exit 2; }; run_cmd "$nm_exec" connection export "$1" ;;
-        nmup)              [ $# -eq 0 ] && { err "nmup требует <имя-соединения>"; usage; exit 2; }; input_cmd -- "$nm_exec" connection up "$1" ;;
-        nmdown)            [ $# -eq 0 ] && { err "nmdown требует <имя-соединения>"; usage; exit 2; }; confirm "Опустить соединение '$1'?" "n" && input_cmd -- "$nm_exec" connection down "$1" ;;
-        nmdel)             [ $# -eq 0 ] && { err "nmdel требует <имя-соединения>"; usage; exit 2; }; confirm "Удалить соединение '$1'?" "n" && input_cmd -- "$nm_exec" connection delete "$1" ;;
-        nmls)              run_cmd "$nm_exec" connection show "$@" ;;
-        nmshow)            [ $# -eq 0 ] && { err "nmshow требует <имя-соединения>"; usage; exit 2; }; run_cmd "$nm_exec" connection show "$1" ;;
-        nmget)             [ $# -lt 2 ] && { err "nmget требует <свойство> <имя-соединения>"; usage; exit 2; }; run_cmd "$nm_exec" -g "$1" connection show "$2" ;;
-        nmmod)             [ $# -lt 2 ] && { err "nmmod требует <имя> <изменения...>"; usage; exit 2; }; input_cmd -- "$nm_exec" connection modify "$@" ;;
+        nmimport) [ $# -lt 2 ] && { err "nmimport требует <тип> <файл>"; usage; exit 2; }; input_cmd -- "$nm_exec" con import type "$1" file "$2" ;;
+        nmexport)          [ $# -eq 0 ] && { err "nmexport требует <имя-соединения>"; usage; exit 2; }; run_cmd "$nm_exec" con export "$1" ;;
+        nmup)              [ $# -eq 0 ] && { err "nmup требует <имя-соединения>"; usage; exit 2; }; input_cmd -- "$nm_exec" con up "$1" ;;
+        nmdown)            [ $# -eq 0 ] && { err "nmdown требует <имя-соединения>"; usage; exit 2; }; confirm "Опустить соединение '$1'?" "n" && input_cmd -- "$nm_exec" con down "$1" ;;
+        nmdel)             [ $# -eq 0 ] && { err "nmdel требует <имя-соединения>"; usage; exit 2; }; confirm "Удалить соединение '$1'?" "n" && input_cmd -- "$nm_exec" con delete "$1" ;;
+        nmls)              run_cmd "$nm_exec" con show "$@" ;;
+        nmshow)            [ $# -eq 0 ] && { err "nmshow требует <имя-соединения>"; usage; exit 2; }; run_cmd "$nm_exec" con show "$1" ;;
+        nmget)             [ $# -lt 2 ] && { err "nmget требует <свойство> <имя-соединения>"; usage; exit 2; }; run_cmd "$nm_exec" -g "$1" con show "$2" ;;
+        nmmod)             [ $# -lt 2 ] && { err "nmmod требует <имя> <изменения...>"; usage; exit 2; }; input_cmd -- "$nm_exec" con modify "$@" ;;
         nmctl)             nmctl_cmd "$@" ;;
         install-nmcmd.sh)  nmcmd_install "$@" ;;
         *)                 run_cmd "$nm_exec" "$@" ;;
