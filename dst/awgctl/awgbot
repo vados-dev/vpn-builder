@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+# /usr/local/bin/awgbot
+import os, sys, socket, time, subprocess, requests
+
+CMDS = {"ls", "add", "del", "fw", "up", "down", "status"}
+
+def load_conf():
+    env = os.environ.get("AWGBOT_CONF", "/etc/awg-bot.conf")
+    cands = [p for p in (env, os.path.join(os.environ.get("/etc"),
+                                           "awg-bot.conf")) if p]
+    for p in cands:
+        if os.path.isfile(p):
+            conf = {}
+            with open(p) as f:
+                for line in f:
+                    line = line.strip()
+                    if not line or line.startswith("#") or "=" not in line:
+                        continue
+                    k, v = line.split("=", 1)
+                    conf[k.strip()] = v.strip()
+            return p, conf
+    sys.exit(f"awgbot: конфиг не найден, искал: {cands}")
+
+def make_session(proxy):
+    """requests-сессия с маршрутизацией по BOT_PROXY."""
+    s = requests.Session()
+    if not proxy:
+        return s
+    scheme, _, rest = proxy.partition("://")
+    if scheme == "iface":
+        iface = rest
+        BTD = getattr(socket, "SO_BINDTODEVICE", 25)
+        orig = socket.socket
+        class _Sock(orig):
+            def __init__(self, *a, **kw):
+                super().__init__(*a, **kw)
+                self.setsockopt(socket.SOL_SOCKET, BTD, iface.encode() + b"\0")
+        socket.socket = _Sock
+        try:  # проверка прав сразу, а не на первом запросе
+            probe = _Sock(socket.AF_INET, socket.SOCK_DGRAM); probe.close()
+        except PermissionError:
+            sys.exit("awgbot: SO_BINDTODEVICE требует CAP_NET_RAW — "
+                     "запустите бота от root или добавьте ip rule для warp0")
+        return s
+    else:  # socks5://, http:// — что запросили, то и пойдёт
+        s.proxies = {"http": proxy, "https": proxy}
+        return s
+
+CONF_PATH, CONF = load_conf()
+TOKEN   = CONF["BOT_TOKEN"]
+ALLOWED = {int(x) for x in CONF.get("ADMIN_ID", "").replace(" ", "").split(",") if x}
+SESSION = make_session(CONF.get("BOT_PROXY", "").strip())
+
+API = f"https://api.telegram.org/bot{TOKEN}"
+
+def run(args):
+    r = subprocess.run(["sudo", "/usr/local/bin/awgctl", *args],
+                       capture_output=True, text=True, timeout=30)
+    return (r.stdout + r.stderr).strip() or "(пусто)"
+
+def reply(chat_id, text):
+    try:
+        SESSION.post(f"{API}/sendMessage",
+                     json={"chat_id": chat_id, "text": text[:4000]}, timeout=10)
+    except Exception as e:
+        print(f"awgbot: reply failed: {e}", file=sys.stderr)
+
+def handle(msg):
+    chat_id = msg.get("chat", {}).get("id")
+    if chat_id not in ALLOWED:
+        return
+    parts = msg.get("text", "").split()
+    if not parts or parts[0] not in CMDS:
+        reply(chat_id, "команды: " + " ".join(sorted(CMDS)))
+        return
+    reply(chat_id, run(parts))
+
+offset = 0
+while True:
+    try:
+        r = SESSION.get(f"{API}/getUpdates",
+                        params={"timeout": 30, "offset": offset}, timeout=35).json()
+        for u in r.get("result", []):
+            offset = u["update_id"] + 1
+            if "message" in u:
+                handle(u["message"])
+    except Exception as e:
+        print(f"awgbot: poll error: {e}", file=sys.stderr)
+        time.sleep(5)

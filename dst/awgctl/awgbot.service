@@ -1,0 +1,15 @@
+# /etc/systemd/system/awgbot.service
+[Unit]
+Description=AWG control bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# HOME=/root — чтобы конфиг нашёлся по умолчанию; либо AWGBOT_CONF=/etc/awgbot.conf
+Environment=HOME=/root
+ExecStart=/usr/bin/python3 /usr/local/bin/awgbot
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

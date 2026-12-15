@@ -1,0 +1,19 @@
+diff --git a/src/nm-amneziawg-service.c b/src/nm-amneziawg-service.c
+index f706b59..3785e6b 100644
+--- a/src/nm-amneziawg-service.c
++++ b/src/nm-amneziawg-service.c
+@@ -136,6 +136,14 @@ generate_unique_interface_name(void)
+ static gchar *
+ generate_interface_name_from_connection(NMConnection *connection)
+ {
++    const char *ifname = nm_connection_get_interface_name(connection);
++    if (ifname && *ifname) {
++        if (g_str_is_ascii(ifname) && strlen(ifname) <= 15)
++            return g_strdup(ifname);
++        g_warning("connection.interface-name '%s' is invalid "
++                  "(>15 chars or non-ASCII), falling back to UUID-based name",
++                  ifname);
++    }
+     const char *uuid = nm_connection_get_uuid(connection);
+     if (!uuid || !*uuid) {
+         return generate_unique_interface_name();
