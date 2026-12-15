@@ -30,8 +30,7 @@ me_name="${0##*/}"
 PROGRAM="${me_name%.*}"
 ARGS=( "$@" )
 
-echo $PROGRAM
-exit 0
+FW_RUN="firewall-cmd"
 
 #-> Static vars:
 # Выводить отладочные сообщения
@@ -100,15 +99,82 @@ run_cmd()     { [ "$dbg" -eq 1 ] && cmd "$@"; "$@"; }
 #   шаг — || warn "пропущен"; критичная точка — || { ...; exit 0; }.
 confirm() { local a; [ "${AUTO:-0}" = "1" ] && { log "Автоподтверждение: -y"; return 0; }; [ -t 0 ] || [ -t 1 ] || die "Нет интерактивного терминала — используйте -y"; read -r -p "$(prompt_yn "${1:-Уверены?}" "${2:-n}")" a < /dev/tty || die "Поток ввода закрыт — используйте -y"; a="${a:-${2:-n}}"; case "${a,,}" in y|yes) return 0;; *) warn "Отказ: пропускаем"; return 1;; esac; }
 
+ipv6_status() {
+  local iface="$1"
+  ! command -v ip -6 a show dev $iface 2>/dev/null && echo "off" || echo "on"
+}
+
+
+# --- IPv4: адрес, маска, подсеть ---
+# Подключённая подсеть берётся напрямую из таблицы маршрутизации —
+# это ровно тот вид 1.2.3.0/24, который нужен:
+get_net() {
+  local IFACE="$1"
+  [[ -n "$IFACE" ]] 2>/dev/null || return 1
+  echo $(ip -4 route show dev "$IFACE" scope link proto kernel | awk '{print $1; exit}')
+}
+
+# Адрес с префиксом (10.30.30.33/24) `get_addr eth0`, только префикс: `get_addr eth0 pref` и отдельно сам адрес: `get_addr eth0 ip`:
+get_addr() {
+  local IFACE="$1"
+  [[ -n "$IFACE" ]] 2>/dev/null || return 1
+  ADDR4=$(ip -4 -o addr show dev "$IFACE" scope global | awk '{print $4; exit}')
+  if [[ "$2" == "pref" ]]; then
+    echo "${ADDR4#*/}"
+  elif [[ "$2" == "ip" ]]; then 
+    echo "${ADDR4%/*}"
+  else
+    echo "$ADDR4"
+  fi
+}
+
+# Тоже самое с ipv6:
+get_addr6() {
+  local addr
+  addr=$(ip -6 -o addr show dev "$1" scope global | awk '{print $4; exit}')
+  if [[ -z "$addr" ]]; then
+    return 1        # нет глобального IPv6
+  fi
+  case "$2" in
+    pref) echo "${addr#*/}" ;;
+    ip)   echo "${addr%/*}" ;;
+    *)    echo "$addr" ;;
+  esac
+
+}
+
+# --- IPv6: есть ли глобальный адрес и какая подсеть ---
+get_ipv6_on() {
+  local IFACE="$1"
+  [[ -n "$IFACE" ]] 2>/dev/null || return 1
+  if net6=$(get_addr6 "$IFACE"); then
+    ipv6="on"
+  else
+    ipv6="off"
+    net6=""
+  fi
+}
+
+get_zone() { echo "$($FW_RUN --get-zone-of-interface="$1" 2>/dev/null)"; }
+
 action="$1"      # up|down
 awg_if="$2"       # %i
 mtu="${3:-1280}"
-awg_net="$4"
-awg_port="$5"
-ipv6="${6:-0}"
-table="$7"       # таблица маршрутизации (200)
-zone="${8:-external}"
-warpif="$9"
+awg_port="$4"
+warpif="$5"
+table="$6"       # таблица маршрутизации (200)
+
+# Проверка и получение параметров IPv6
+get_ipv6_on "$awg_if"
+
+awg_net="$(get_net $awg_if)"
+awgz="$(get_zone $awg_if)"
+awg_zone="${awgz:-external}"
+[[ -z "$warp_if" ]] 2>/dev/null || warp_zone="$(get_zone $warpif)"
+
+#echo $awg_zone
+#echo $warp_zone
+#exit 0
 
 mss4=$(( mtu - 40 ))
 mss6=$(( mtu - 60 ))
@@ -116,35 +182,34 @@ mss6=$(( mtu - 60 ))
 do_up() {
   ip rule add iif "$awg_if" lookup "$table" 2>/dev/null || true
   # Форвардинг awg_if -> туннель
-  FW_Direct --add ipv4 filter FORWARD 0 -i $warpif -o "$awg_if" -j ACCEPT
+  fwdirect --add ipv4 filter FORWARD 0 -i $warpif -o "$awg_if" -j ACCEPT
   # Ответный трафик
-  FW_Direct --add ipv4 filter FORWARD 0 -i "$warpif" -o "$awg_if" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+  fwdirect --add ipv4 filter FORWARD 0 -i "$warpif" -o "$awg_if" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
   # NAT
-  FW_Direct --add ipv4 nat POSTROUTING 0 -o "$warpif" -j MASQUERADE
+  fwdirect --add ipv4 nat POSTROUTING 0 -o "$warpif" -j MASQUERADE
   # MSS
-  FW_Rich --add "$zone" rule family="ipv4" tcp-mss-clamp value="$mss4"
+  fwperm --add "$zone" rule family="ipv4" tcp-mss-clamp value="$mss4"
 
-  if [[ "$ipv6" == "1" ]]; then
-    FW_Direct --add ipv6 filter FORWARD 0 -i "$awg_if" -o "$warpif" -j ACCEPT
-    FW_Direct --add ipv6 filter FORWARD 0 -i "$warpif" -o "$awg_if" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
-    FW_Direct --add ipv6 nat POSTROUTING 0 -o "$warpif" -j MASQUERADE
-    FW_Rich --add "$zone" rule family="ipv6" tcp-mss-clamp value="$mss6"
+  if [[ "$ipv6" == "on" ]]; then
+    fwdirect --add ipv6 filter FORWARD 0 -i "$awg_if" -o "$warpif" -j ACCEPT
+    fwdirect --add ipv6 filter FORWARD 0 -i "$warpif" -o "$awg_if" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+    fwdirect --add ipv6 nat POSTROUTING 0 -o "$warpif" -j MASQUERADE
+    fwperm --zone="$zone" rule family="ipv6" tcp-mss-clamp value="$mss6"
   fi
 }
 
 do_down() {
-  if [[ "$ipv6" == "1" ]]; then
-    FW_Rich --remove "$zone" rule family="ipv6" tcp-mss-clamp value="$mss6"
-    FW_Direct --remove ipv6 nat POSTROUTING 0 -o "$warpif" -j MASQUERADE
-    FW_Direct --remove ipv6 filter FORWARD 0 -i "$warpif" -o "$awg_if" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
-    FW_Direct --remove ipv6 filter FORWARD 0 -i "$awg3if" -o "$warpif" -j ACCEPT
+  if [[ "$ipv6" == "on" ]]; then
+    fwperm --remove "$zone" rule family="ipv6" tcp-mss-clamp value="$mss6"
+    fwdirect --remove ipv6 nat POSTROUTING 0 -o "$warpif" -j MASQUERADE
+    fwdirect --remove ipv6 filter FORWARD 0 -i "$warpif" -o "$awg_if" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+    fwdirect --remove ipv6 filter FORWARD 0 -i "$awg3if" -o "$warpif" -j ACCEPT
   fi
 
   FW_Rich --remove "$zone" rule family="ipv4" tcp-mss-clamp value="$mss4"
-  FW_Direct --remove ipv4 nat POSTROUTING 0 -o "$warpif" -j MASQUERADE
-  FW_Direct --remove ipv4 filter FORWARD 0 -i "$warpif" -o "$awg_if" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
-  FW_Direct --remove ipv4 filter FORWARD 0 -i "$awg_if" -o "$warpif" -j ACCEPT
-
+  fwdirect --remove ipv4 nat POSTROUTING 0 -o "$warpif" -j MASQUERADE
+  fwdirect --remove ipv4 filter FORWARD 0 -i "$warpif" -o "$awg_if" -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+  fwdirect --remove ipv4 filter FORWARD 0 -i "$awg_if" -o "$warpif" -j ACCEPT
   ip rule del iif "$awg_if" lookup "$table" 2>/dev/null || true
 }
 
@@ -154,24 +219,23 @@ case "$action" in
   *) echo "Использование: actions.sh <up|down> <iface> <mtu> [net] [port] [ipv6] [table] [warpif]" >&2; exit 1 ;;
 esac
 
-awg3_tunnel_forward() {
-  local iface="$1" table="$2" action="$" zone="tunnel-out"
-  if [[ "$action" == "up" ]]; then
-    ip rule add iif $1 lookup $2
-    firewall-cmd --permanent --new-zone="$zone" 2>/dev/null || true
-    firewall-cmd --permanent --zone="$zone" --add-interface=%i 2>/dev/null || true
-    firewall-cmd --permanent --zone="$zone" --add-masquerade
-    firewall-cmd --permanent --direct --add-rule ipv4 filter FORWARD 0 -i awg0 -o %i -j ACCEPT
-    firewall-cmd --reload
-  else
-    firewall-cmd --permanent --direct --remove-rule ipv4 filter FORWARD 0 -i awg0 -o %i -j ACCEPT 2>/dev/null || true
-    firewall-cmd --permanent --zone="$zone" --remove-masquerade 2>/dev/null || true
-    firewall-cmd --permanent --zone="$zone" --remove-interface=%i 2>/dev/null || true
-    firewall-cmd --permanent --delete-zone="$zone" 2>/dev/null || true
-    firewall-cmd --reload
-  fi
-}
-
+#awg3_tunnel_forward() {
+#  local iface="$1" table="$2" action="$" zone="tunnel-out"
+#  if [[ "$action" == "up" ]]; then
+#    ip rule add iif $1 lookup $2
+#    fwperm --new-zone="$zone" 2>/dev/null || true
+#    fwperm --zone="$zone" --add-interface=%i 2>/dev/null || true
+#    fwperm --permanent --zone="$zone" --add-masquerade
+#    fwdirect --add-rule ipv4 filter FORWARD 0 -i $awg_if -o %i -j ACCEPT
+#    fwreload
+#  else
+#    firewall-cmd --permanent --direct --remove-rule ipv4 filter FORWARD 0 -i awg0 -o %i -j ACCEPT 2>/dev/null || true
+#    firewall-cmd --permanent --zone="$zone" --remove-masquerade 2>/dev/null || true
+#    firewall-cmd --permanent --zone="$zone" --remove-interface=%i 2>/dev/null || true
+#    firewall-cmd --permanent --delete-zone="$zone" 2>/dev/null || true
+#    firewall-cmd --reload
+#  fi
+#}
 
 #PostUp = ip rule add iif awg0 lookup 200
 #PostUp = iptables -t nat -A POSTROUTING -o %i -j MASQUERADE
@@ -181,3 +245,18 @@ awg3_tunnel_forward() {
 #PostDown = iptables -t nat -D POSTROUTING -o %i -j MASQUERADE
 #PostDown = iptables -D FORWARD -i awg0 -o %i -j ACCEPT
 #PostDown = iptables -D FORWARD -i %i -o awg0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+
+
+# --- Открытые UDP-порты на этом интерфейсе ---
+# Слушающие UDP-сокеты: либо привязаны к адресу интерфейса, либо к 0.0.0.0 (т.е. ко всем)
+#OPEN_UDP4=$(ss -H -lun -4 2>/dev/null | awk -v ip="$IP4" '
+#  $4 ~ /:/ {
+#    split($4, a, ":"); laddr=a[1]; lport=a[length(a)]
+#    if (laddr == ip || laddr == "0.0.0.0" || laddr == "*") print lport
+#  }' | sort -n | uniq | paste -sd, -)
+#OPEN_UDP6=$(ss -H -lun -6 2>/dev/null | awk '
+#  $4 ~ /\[/ {
+#    lport=$4; sub(/.*]:/, "", lport)
+#    print lport
+#  }' | sort -n | uniq | paste -sd, -)
+#echo "SUBNET4=$SUBNET4 ADDR4=$ADDR4 IPV6_ON=$IPV6_ON UDP4=${OPEN_UDP4:-none} UDP6=${OPEN_UDP6:-none}"
