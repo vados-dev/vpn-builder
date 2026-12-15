@@ -35,6 +35,9 @@
 #    `fwperm`................`firewall-cmd --permanent`  - Добавит/удалит соответствующее правило постоянно.
 #                                                          Примет любое количество, любых аргументов.
 #                                                          Ответ будет получен от самомго firewall-cmd.
+#    `fwdirect`.......................`fwperm --direct`  - Добавит/удалит direct правило постоянно.
+#                                                          Примет любое количество, любых аргументов.
+#                                                          Ответ будет получен от самомго firewall-cmd.
 #    `fwchk`.......`firewall-offline-cmd --check-config` - Проверит конфигурацию без применения.
 #                                                          Аргументы не требуются.
 #    `fwctl`..............`systemctl [команды] [служба]` - Управление служюой firewalld.
@@ -74,12 +77,12 @@ ME_SELF="${SELF##*/}"
 ME_CLEAN="${ME_SELF%.*}"
 
 me_name="${0##*/}"
+PROGRAM="${me_name%*/}"
 ARGS=( "$@" )
 
 #-> Static vars:
-PROGRAM="fwcmd"
 BIN_DIR="/usr/local/bin"
-SYMLINKS=( "fwreload" "fwperm" "fwchk" "fwctl" )
+SYMLINKS=( "fwreload" "fwperm" "fwdirect" "fwrich" "fwchk" "fwctl" )
 AUTO_MODE=0
 DEF_OK_RE="true|success|^0$"
 DEF_FAIL_RE="false|Error|^1$"
@@ -182,7 +185,7 @@ fwcmd_install() {
     if [ "$fail" -eq 0 ]; then ok "Установка завершена."; else err "Установлено частично: ${fail} симлинк(ов) не создан(о) — перечислено выше"; exit 1; fi
 }
 
-usage() { sed -n '25,43p' "${SELF}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '25,46p' "${SELF}" | sed 's/^# \{0,1\}//'; }
 install_usage() { sed -n '2,25p' "${SELF}" | sed 's/^# \{0,1\}//'; }
 ctl_usage() { sed -n '42,60p' "${SELF}" | sed 's/^# \{0,1\}//'; }
 
@@ -234,6 +237,7 @@ pwperm() {
     local rc=$?; [ "$rc" -eq 2 ] && warn "Ответ firewalld: $OUT"
     return "$rc"
 }
+
 # pw_exists zone|policy <имя>
 pw_exists() {
     "$fw_exec" --permanent "--get-$1s" 2>/dev/null | grep -qw "$2"
@@ -267,11 +271,38 @@ pw_cmd() {
     input_cmd -- "$fw_exec" --reload
 }
 
+### Rich rules:
+###############
+#fw_rich() {
+#  local action="$1" args="$@"
+#  case "$action" in
+#    --add)
+#      fwperm --zone="$zone" --add-rich-rule="$rule"
+#      [[ "$allReload" -eq 1 ]] && fwreload || true
+#      ;;
+#    --remove)
+#      fw $perm --zone="$zone" --remove-rich-rule="$rule"
+#      [[ "$allReload" -eq 1 ]] && fwreload || true
+#      ;;
+#    --list)
+#      fw --zone="${zone:-public}" --list-rich-rules
+#      ;;
+#    --check)
+#      fw $perm --zone="$zone" --query-rich-rule="$rule"
+#      ;;
+#    *)
+#      echo "Использование: fw_rich <--add|--remove|--list|--check> [zone] [rule]"
+#      return 1
+#      ;;
+#  esac
+#}
+
 fw_cmd() {
     [ "${me_name}" != "install-fwcmd.sh" ] && ([ "$1" = "-h" ] || [ "$1" = "--help" ]) && { usage; exit 0; }
     case "${me_name}" in
         fwreload)           input_cmd -- "$fw_exec" --reload ;;
         fwperm) [ $# -eq 0 ] && { err "fwperm требует аргументов"; usage; exit 2; }; declare -A RESP=([true]="success" [false]="error|fail" [answer]=""); input_cmd RESP -- "$fw_exec" --permanent "$@" && ok "success" || { [ "$?" -eq 2 ] && answer_box "Ответ команды: $OUT" || ok "отказ"; }; unset RESP ;;
+        fwdirect) [ $# -eq 0 ] && { err "fwdirect требует аргументов"; usage; exit 2; }; declare -A RESP=([true]="success" [false]="error|fail" [answer]=""); input_cmd RESP -- fwperm --direct "$@" && ok "success" || { [ "$?" -eq 2 ] && answer_box "Ответ команды: $OUT" || ok "отказ"; }; unset RESP ;;
         fwchk)              input_cmd -- "$chk_cmd" "$chk_args" ;;
         fwctl)              fwctl_cmd "$@" ;;
         install-fwcmd.sh)   fwcmd_install "$@" ;;
