@@ -318,3 +318,80 @@ fw_cmd "$@"
 # добавить в справку и проверить.
 # Полный reload (сбрасывает также ICMP-настройки)
 #fwreload() { fw --complete-reload; }
+
+### Проверки
+########################################
+#-> Агенту:
+# думаю сделать что-то типа поиска, где первый агрумент номер порта, а дальше любые аргументы:
+# зоны, сервисы, tcp/udp... Ну что ещё может понадобиться?
+# Функция старая, она как намёк просто и ниже все такие.
+#
+# (старое описание) Проверить порт везде: прямые порты + порты внутри сервисов, runtime + permanent
+#fwport() {
+#  local port="$1" found=1
+#  for mode in "" "$perm"; do
+#    for zone in $($FW_RUN $mode --get-zones 2>/dev/null); do
+#      # Прямой порт в зоне
+#      if $FW_RUN $mode --zone="$zone" --list-ports 2>/dev/null | grep -qw "$port"; then
+#        found=0; break 2
+#      fi
+#      # Порт внутри сервиса
+#      for svc in $($FW_RUN $mode --zone="$zone" --list-services 2>/dev/null); do
+#        if $FW_RUN $mode --service="$svc" --get-ports 2>/dev/null | grep -qw "$port"; then
+#          found=0; break 3
+#        fi
+#      done
+#    done
+#  done
+#  return "$found"
+#}
+
+#-> Агенту:
+# Тоже самое. Не забываем добавлять в справку и в симлинки, если есть что-то похожее,
+# типа fwreload, добавляем аргументы.
+#
+# Проверить сервис везде (runtime + permanent)
+#fwservice() {
+#  local svc="$1" found=1
+#  for mode in "" "$perm"; do
+#    for zone in $($FW_RUN $mode --get-zones 2>/dev/null); do
+#      $FW_RUN $mode --zone="$zone" --list-services | grep -oq "$svc" 2>/dev/null && found=0; break 2 || found=1; break
+#    done
+#  done
+#  return "$found"
+#}
+
+#-> Агенту:
+# Ниже мне очень нужная функция. Тут надо проверять всё в зоне, пример:
+# сначала надо найти где интерфейс, потом проврить включён ли в зоне NAT,
+# есть ли в зоне нужный порт или сервис, какие правила юзает, какими полиси пользуется.
+#
+# Проверить интерфейс в зоне (runtime + permanent)
+#fwchkzone() {
+#  local iface="$1" found=1
+#  for mode in "" "$perm"; do
+#    for zone in $($FW_RUN $mode --get-zones 2>/dev/null); do
+#      if $FW_RUN $mode --zone="$zone" --list-interfaces 2>/dev/null | grep -qw "$iface"; then
+#        found=0; break 2
+#      fi
+#    done
+#  done
+#  return "$found"
+#}
+
+#-> Агенту:
+# Ниже функция, которую возможно использовать в предыдущей, а эту удалить.
+#
+# Проверить source IP/подсеть в зонах (runtime + permanent)
+#fwchk_net() {
+#  local src="$1" found=1
+#  for mode in "" "$perm"; do
+#    for zone in $($FW_RUN $mode --get-zones 2>/dev/null); do
+#      if $FW_RUN $mode --zone="$zone" --list-sources 2>/dev/null | grep -qw "$src"; then
+#        found=0; break 2
+#      fi
+#    done
+#  done
+#  return "$found"
+#}
+#
