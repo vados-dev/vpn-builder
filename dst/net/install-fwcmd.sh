@@ -241,10 +241,10 @@ fwcmd_install() {
     local fail=0
     for link in "${SYMLINKS[@]}"; do
         if ln -sfn fwcmd "${BIN_DIR}/${link}" 2>/dev/null; then
-            log "- ${link} -> fwcmd"
+            log "${link} -> fwcmd"
         elif [ -e "${BIN_DIR}/${link}" ] && [ ! -L "${BIN_DIR}/${link}" ]; then
             if rm -rf "${BIN_DIR:?}/${link}" 2>/dev/null && ln -sfn fwcmd "${BIN_DIR}/${link}"; then
-                log "- ${link} -> fwcmd (перезаписан)"
+                log "${link} -> fwcmd (перезаписан)"
             else
                 warn "Не смог заменить ${BIN_DIR}/${link} (не файл/каталог? права?)"; fail=$((fail+1))
             fi
