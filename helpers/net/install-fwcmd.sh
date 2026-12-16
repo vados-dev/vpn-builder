@@ -170,7 +170,14 @@ fwcmd_install() {
             fail=$((fail+1))
         fi
     done
-    [ -f "$SELF" ] && [ "${SELF%/*}" != "$BIN_DIR" ] && { rm -f "$SELF"; log "Установщик удалён: ${SELF}"; }
+    # чистим только временное: mktemp-копию убирает trap, а SELF удаляем, только если сам лежит во временном каталоге (скачали в /tmp и запустили)
+    local self_dir="${SELF%/*}"
+    if [ -f "$SELF" ] && [ "$self_dir" != "$BIN_DIR" ]; then
+        case "$self_dir" in
+            /tmp|/var/tmp|/dev/shm|"${TMPDIR:-/tmp}")
+                rm -f "$SELF"; log "Установщик удалён: ${SELF}" ;;
+        esac
+    fi
     trap - EXIT
     if [ "$fail" -eq 0 ]; then ok "Установка завершена."; else err "Установлено частично: ${fail} симлинк(ов) не создан(о) — перечислено выше"; exit 1; fi
 }
