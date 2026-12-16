@@ -112,6 +112,8 @@ PROGRAM="${me_name%*}"
 ARGS=( "$@" )
 
 #-> Static vars:
+# Выводить отладочные сообщения
+dbg=1
 VERSION="v0.2.0"
 AUTO=0
 DEF_OK_RE="true|success|^0$"
@@ -132,7 +134,6 @@ fwctl_exec="systemctl"
 #-> Telegram bot vars:
 TG_NOTIFY=1
 TG_CONFIG="/etc/awg-bot.conf"
-dbg=1
 
 [ "$TG_NOTIFY" = 1 ] && source "$TG_CONFIG"
 
@@ -142,10 +143,10 @@ ok_box() { cecho sG ${LINE}; cecho sW "  $*"; cecho sG ${LINE}; }
 cmd() { cecho sY "[✨]#: $(printf '%q ' "$@")" >&2; }
 answer_box() { cecho sY " ⚡ $*"; }
 ok() { local rc="$?" m="${1:-}"; [ -z "$m" ] && m="rc=${rc}"; [ "$rc" -eq 0 ] && ok_color " √ $m" || err_color " ✘ $m"; return "$rc"; }
-log()  { cprintf sW " 📋" cprintf sB " INFO:" cprintf sW "[" cprintf sM "$PROGRAM" cecho sW "] - $*."; }
-warn() { cprintf sY " ⚡ WARN:" >&2; cprintf sW " [" cprintf sM "$PROGRAM" cprintf sW "] - $*." >&2; printf '\n' >&2; }
-err()  { cprintf sR " ⚫ ERROR:" >&2; cprintf sW " [" cprintf sM "$PROGRAM" cprintf sW "] - $*!" >&2; printf '\n' >&2; }
-die()  { cprintf sR " ❌ CRITICAL:" cprintf sW "[" cprintf sM "$PROGRAM" cprintf sW "] - $*!" >&2; printf '\n' >&2; exit 1; }
+log()  { cprintf sW " 📋"; cprintf sB " INFO:"; cprintf sW "["; cprintf sM "$PROGRAM"; cecho sW "] - $*."; }
+warn() { cprintf sY " ⚡ WARN:" >&2; cprintf sW " ["; cprintf sM "$PROGRAM"; cprintf sW "] - $*." >&2; printf '\n' >&2; }
+err()  { cprintf sR " ⚫ ERROR:" >&2; cprintf sW " ["; cprintf sM "$PROGRAM"; cprintf sW "] - $*!" >&2; printf '\n' >&2; }
+die()  { cprintf sR " ❌ CRITICAL:"; cprintf sW "["; cprintf sM "$PROGRAM"; cprintf sW "] - $*!" >&2; printf '\n' >&2; exit 1; }
 prompt_yn() { local s="[y/N/q]"; [ "${2,,}" = "y" ] && s="[Y/n/q]"; cprintf sW "$1 $s: "; }
 
 #-> Человекочитаемое резюме для сухих проверок — только в stderr, чтобы stdout оставался данными.
