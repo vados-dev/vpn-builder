@@ -62,16 +62,16 @@
 #                                     z=$(fwiface eth0 zone)          # зона или пусто
 #                                     fwiface eth0 masq               # rt=yes perm=no
 #                                     fwiface eth0 controller         # NetworkManager | other
-#    `fwchkzone <zone> [поле]`..... Свойства зоны (runtime; флаг --perm — permanent).
+#    `fwzone <zone> [поле]`........ Свойства зоны (runtime; флаг --perm — permanent).
 #                                   Поля: nat|masq (yes/no) | target | interfaces | sources |
 #                                         services | ports | rich | policies | all (по умолчанию).
 #                                   rc: 0 — есть данные/yes, 1 — пусто/no, 2 — ошибка.
 #                                   Примеры:
-#                                     fwchkzone internal nat          # yes/no
-#                                     fwchkzone internal interfaces   # построчно, для for/grep
-#                                     fwchkzone --perm internal nat
+#                                     fwzone internal nat          # yes/no
+#                                     fwzone internal interfaces   # построчно, для for/grep
+#                                     fwzone --perm internal nat
 #-> Списки выводятся построчно (одна строка = один элемент) — работают в конвейерах:
-#                                     for i in $(fwchkzone internal interfaces); do ...
+#                                     for i in $(fwzone internal interfaces); do ...
 #-> Полные выводы (fwstate):
 #    `fwstate state`................ Состояние службы (running/not running).
 #    `fwstate panic`................ Panic-режим: on/off.
@@ -85,7 +85,7 @@
 #    `fwstate iface <имя>`.......... Всё по интерфейсу: контроллер, зоны (rt/perm/NM), NAT.
 #    `fwstate summary`.............. Сводка по хосту: state, panic, зоны, дефолтный интерфейс, NAT.
 #
-#    `fwnet`......`fwchknet <ip|подсеть>` — сухой поиск источника: sources зон, rich, sources политик.
+#    `fwnet`......`fwnet <ip|подсеть>` — сухой поиск источника: sources зон, rich, sources политик.
 #    `fwrich`........Rich rules: `fwrich --add|--remove "<rule>" [зона]`; `--list [зона]`; `--check "<rule>" [зона]`.
 #                    По умолчанию — permanent; флаг `--runtime` — только runtime.
 #    `fwmss`.........MSS-clamp: `fwmss [зона] [MSS]` (MSS пуст → pmtu/авто); `fwmss --del [зона]` — удалить.
@@ -541,7 +541,7 @@ fwstate_cmd() {
             cecho sW " panic ........$($fw_exec --query-panic 2>/dev/null)"
             cecho sW " default ......$($fw_exec --get-default-zone 2>/dev/null)"
             cecho sW " def iface ....${zi:-—} (зона: ${zz:-—}, контроллер: $(fwiface_cmd "$zi" controller 2>/dev/null || echo —))"
-            cecho sW " nat ..........$(fwchkzone_cmd "${zz:-public}" nat 2>/dev/null || echo нет)"
+            cecho sW " nat ..........$(fwzone_cmd "${zz:-public}" nat 2>/dev/null || echo нет)"
             cecho sW " zones ........$($fw_exec --get-zones 2>/dev/null | tr '\n' ' ')"
             cecho sW " active .......$($fw_exec --get-active-zones 2>/dev/null | grep -E '^[a-z]' | tr '\n' ' ')"
             cecho sW " policies .....$($fw_exec --permanent --get-policies 2>/dev/null | tr '\n' ' ')" ;;
