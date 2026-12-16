@@ -39,22 +39,53 @@
 #    --------------
 #    Сам скрипт один; при установке создаёт симлинки на самого себя.
 #    Имя симлинка — команда при запуске. Отсюда:
-#    `fwcmd`.........`firewall-cmd` — любые аргументы; ответ — от самого firewall-cmd.
-#    `fwreload`......`firewall-cmd --reload`. Аргументы не требуются; `-f|--full` → `--complete-reload`.
-#    `fwperm`........`firewall-cmd --permanent` — добавит/удалит правило постоянно; любые аргументы.
-#    `fwdirect`......`firewall-cmd --permanent --direct` — direct-правило постоянно; любые аргументы.
-#    `fwchk`.........`firewall-offline-cmd --check-config` — проверка конфигурации без применения.
-#    `fwctl`.........`systemctl [команда] firewalld` — управление службой (справка: fwctl -h).
-#    `fwpanic`.......Panic-режим. В терминале — свитчер: каждый запуск переключает on↔off.
-#                    Без терминала — только состояние: rc=0 включён, rc=1 выключен (для скриптов/cron).
-#                    Явно: `fwpanic --on|--off|--query`.
-#    `fwport`........`fwport <порт[/tcp|/udp]>` — сухой поиск порта: порты зон, сервисов, rich, direct.
-#                    stdout — машиночитаемые строки "zone=... mode=... type=..."; rc=0 — найдено.
-#    `fwservice`.....`fwservice <имя>` — сухой поиск сервиса по всем зонам (runtime+permanent).
-#    `fwchkzone`.....`fwchkzone <iface>` — разбор зоны интерфейса: где сидит, NAT, порты, rich, policies.
-#                    Сухая проверка: rc=0 — интерфейс найден хотя бы в одной зоне.
-#    `fwchknet`......`fwchknet <ip|подсеть>` — сухой поиск источника: sources зон, rich, sources политик.
-#    `fwstate`.......«Глаза»: --state | --default | --list-all [зона] | --list-all-zones | --policies | --direct | --summary.
+#    `fwcmd`........................`firewall-cmd` — любые аргументы; ответ — от самого firewall-cmd.
+#    `fwreload`.....................`firewall-cmd --reload`. Аргументы не требуются; `-f|--full` → `--complete-reload`.
+#    `fwperm`.......................`firewall-cmd --permanent` — добавит/удалит правило постоянно; любые аргументы.
+#    `fwdirect`.....................`firewall-cmd --permanent --direct` — direct-правило постоянно; любые аргументы.
+#    `fwchk`........................`firewall-offline-cmd --check-config` — проверка конфигурации без применения.
+#    `fwctl`........................`systemctl [команда] firewalld` — управление службой (справка: fwctl -h).
+#    `fwpanic`......................Panic-режим. В терминале — свитчер: каждый запуск переключает on↔off.
+#                                   Без терминала — только состояние: rc=0 включён, rc=1 выключен (для скриптов/cron).
+#                                   Явно: `fwpanic --on|--off|--query`.
+#    `fwport`.......................`fwport <порт[/tcp|/udp]>` — сухой поиск порта: порты зон, сервисов, rich, direct.
+#                                   stdout — машиночитаемые строки "zone=... mode=... type=..."; rc=0 — найдено.
+#    `fwservice`....................`fwservice <имя>` — сухой поиск сервиса по всем зонам (runtime+permanent).
+#
+#-> Точечные запросы (сухие: значение в stdout, rc — вердикт):
+#    `fwiface <iface> [поле]`...... Свойства интерфейса.
+#                                   Поля: zone (зона: rt или perm) | zone_rt | zone_perm | zone_nm
+#                                         controller | conn | masq_rt | masq_perm | masq | all (по умолчанию).
+#                                   rc: 0 — есть значение/чисто, 1 — пусто (не в зоне, NAT off),
+#                                       2 — не определить (нет интерфейса, неизвестное поле).
+#                                   Примеры:
+#                                     z=$(fwiface eth0 zone)          # зона или пусто
+#                                     fwiface eth0 masq               # rt=yes perm=no
+#                                     fwiface eth0 controller         # NetworkManager | other
+#    `fwchkzone <zone> [поле]`..... Свойства зоны (runtime; флаг --perm — permanent).
+#                                   Поля: nat|masq (yes/no) | target | interfaces | sources |
+#                                         services | ports | rich | policies | all (по умолчанию).
+#                                   rc: 0 — есть данные/yes, 1 — пусто/no, 2 — ошибка.
+#                                   Примеры:
+#                                     fwchkzone internal nat          # yes/no
+#                                     fwchkzone internal interfaces   # построчно, для for/grep
+#                                     fwchkzone --perm internal nat
+#-> Списки выводятся построчно (одна строка = один элемент) — работают в конвейерах:
+#                                     for i in $(fwchkzone internal interfaces); do ...
+#-> Полные выводы (fwstate):
+#    `fwstate state`................ Состояние службы (running/not running).
+#    `fwstate panic`................ Panic-режим: on/off.
+#    `fwstate default`.............. Зона по умолчанию.
+#    `fwstate lst_zones`............ Все зоны.
+#    `fwstate act_zones`............ Активные зоны с привязками (интерфейсы/источники).
+#    `fwstate zone <имя>`........... Всё по зоне (info-zone).
+#    `fwstate lst_policies`......... Все политики (permanent).
+#    `fwstate policy <имя>`......... Всё по политике.
+#    `fwstate direct`............... Direct-правила (permanent).
+#    `fwstate iface <имя>`.......... Всё по интерфейсу: контроллер, зоны (rt/perm/NM), NAT.
+#    `fwstate summary`.............. Сводка по хосту: state, panic, зоны, дефолтный интерфейс, NAT.
+#
+#    `fwnet`......`fwchknet <ip|подсеть>` — сухой поиск источника: sources зон, rich, sources политик.
 #    `fwrich`........Rich rules: `fwrich --add|--remove "<rule>" [зона]`; `--list [зона]`; `--check "<rule>" [зона]`.
 #                    По умолчанию — permanent; флаг `--runtime` — только runtime.
 #    `fwmss`.........MSS-clamp: `fwmss [зона] [MSS]` (MSS пуст → pmtu/авто); `fwmss --del [зона]` — удалить.
