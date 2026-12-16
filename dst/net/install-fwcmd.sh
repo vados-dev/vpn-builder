@@ -141,7 +141,7 @@ LINE='━━━━━━━━━━━━━━━━━━━━━━━━�
 hdr() { cecho sB ${LINE}; cecho sW "  $*"; cecho sB ${LINE}; }
 ok_box() { cecho sG ${LINE}; cecho sW "  $*"; cecho sG ${LINE}; }
 cmd() { cecho sY "[✨]#: $(printf '%q ' "$@")" >&2; }
-answer_box() { cecho sY " ⚡ $*"; }
+answer_box() { cecho sM ${LINE}; cprintf sW " ["; cprintf sY "⚡"; cecho sW "] $*"; cecho sM ${LINE}; }
 ok() { local rc="$?" m="${1:-}"; [ -z "$m" ] && m="rc=${rc}"; [ "$rc" -eq 0 ] && ok_color " √ $m" || err_color " ✘ $m"; return "$rc"; }
 log()  { cprintf sW " 📋"; cprintf sB " INFO:"; cprintf sW "["; cprintf sM "$PROGRAM"; cecho sW "] - $*."; }
 warn() { cprintf sY " ⚡ WARN:" >&2; cprintf sW " ["; cprintf sM "$PROGRAM"; cprintf sW "] - $*." >&2; printf '\n' >&2; }
@@ -376,15 +376,65 @@ fwservice_cmd() {
     return "$found"
 }
 
-### fwchkzone <zone> [поле] — запрос свойств зоны.
+#-> Утилита: точечный запрос — значение в stdout или пусто; rc: 0 есть значение, 1 пусто/нет.
+q_val() { local v="$1"; if [ -n "$v" ] && [ "$v" != "--" ] && [ "$v" != "none" ]; then echo "$v"; return 0; else return 1; fi; }
+
+### fwiface <iface> [поле] — запрос свойств интерфейса.
+#   Поля: zone|zone_rt|zone_perm|zone_nm|controller|conn|masq_rt|masq_perm|all (по умолчанию all).
+#   Точечный запрос: одно значение в stdout (для конвейера/переменной).
+#   all: машиночитаемые строки key=value. Человеческое — в stderr.
+fwiface_cmd() {
+    local iface="${1:-}" field="${2:-all}"
+    [ "$iface" = "-h" ] || [ "$iface" = "--help" ] && { cecho sW "fwiface <iface> [zone|zone_rt|zone_perm|zone_nm|controller|conn|masq_rt|masq_perm|all] — свойства интерфейса"; return 0; }
+    [ -n "$iface" ] || iface="$(ctx_def_iface)"
+    [ -n "$iface" ] || { err "fwiface: не определить интерфейс — укажите явно"; return 2; }
+    local rt_zone="" perm_zone="" conn="" conn_zone="" controller="other" masq_rt="no" masq_perm="no" z
+    rt_zone="$($fw_exec --get-zone-of-interface="$iface" 2>/dev/null)"
+    perm_zone="$(pwperm --get-zone-of-interface="$iface" 2>/dev/null)"
+    conn="$(nmcmd -g GENERAL.CONNECTION device show "$iface" 2>/dev/null | head -n1)"
+    if [ -n "$conn" ] && [ "$conn" != "--" ]; then
+        controller="NetworkManager"
+        conn_zone="$(nmcmd -g connection.zone con show "$conn" 2>/dev/null | head -n1)"
+        [ "$conn_zone" = "--" ] && conn_zone=""
+    fi
+    z="${rt_zone:-$perm_zone}"
+    [ -n "$z" ] && {
+        $fw_exec --zone="$z" --query-masquerade >/dev/null 2>&1 && masq_rt="yes"
+        pwperm --zone="$z" --query-masquerade >/dev/null 2>&1 && masq_perm="yes"
+    }
+    case "$field" in
+        zone)       q_val "${rt_zone:-$perm_zone}" ;;
+        zone_rt)    q_val "$rt_zone" ;;
+        zone_perm)  q_val "$perm_zone" ;;
+        zone_nm)    q_val "$conn_zone" ;;
+        controller) q_val "$controller" ;;
+        conn)       q_val "$conn" ;;
+        masq_rt)    echo "$masq_rt"; return 0 ;;
+        masq_perm)  echo "$masq_perm"; return 0 ;;
+        masq)       echo "rt=$masq_rt perm=$masq_perm"; return 0 ;;
+        all|-)
+            echo "iface=$iface"
+            echo "controller=$controller"
+            echo "conn=${conn:--}"
+            echo "zone_rt=${rt_zone:-none}"
+            echo "zone_perm=${perm_zone:-none}"
+            echo "zone_nm=${conn_zone:--}"
+            echo "masq_rt=$masq_rt"
+            echo "masq_perm=$masq_perm"
+            return 0 ;;
+        -h|--help)  : ;;
+        *)          err "fwiface: неизвестное поле '$field'"; cecho sW "поля: zone|zone_rt|zone_perm|zone_nm|controller|conn|masq_rt|masq_perm|all"; return 2 ;;
+    esac
+}
+
+### fwzone <zone> [поле] — запрос свойств зоны.
 #   Поля: nat|masq (yes/no) | interfaces|sources|services|ports|rich|target|description (списки через пробел) | all.
 #   Списки — одна строка через пробел: удобно в for и grep -w. rc: 0 есть данные, 1 пусто, 2 ошибка.
-fwchkzone_cmd() {
+fwzone_cmd() {
     local zone="${1:-}" field="${2:-all}" mode=""
-    [ "$zone" = "-h" ] || [ "$zone" = "--help" ] && { cecho sW "fwchkzone <zone> [nat|interfaces|sources|services|ports|rich|target|all] — свойства зоны (runtime; без zone= выведет permanent-вид: флаг --perm)"; return 0; }
+    [ "$zone" = "-h" ] || [ "$zone" = "--help" ] && { cecho sW "fwzone <zone> [nat|interfaces|sources|services|ports|rich|target|all] — свойства зоны (runtime; без zone= выведет permanent-вид: флаг --perm)"; return 0; }
     case "$zone" in --perm|--permanent) mode="--permanent"; zone="${2:-}"; field="${3:-all}";; esac
-    [ -n "$zone" ] || { err "fwchkzone: укажите зону"; return 2; }
-
+    [ -n "$zone" ] || { err "fwzone: укажите зону"; return 2; }
     local val=""
     case "$field" in
         nat|masq)
@@ -400,9 +450,8 @@ fwchkzone_cmd() {
         rich)        val="$($fw_exec $mode --zone="$zone" --list-rich-rules 2>/dev/null)" ;;
         policies)    val="$($fw_exec --permanent --get-policies 2>/dev/null | while read -r p; do $fw_exec --permanent --policy="$p" --get-ingress-zones 2>/dev/null | grep -qw "$zone" && echo "$p"; done)" ;;
         all)         hdr "Зона $zone ${mode:+(permanent)}"; run_cmd "$fw_exec" $mode --zone="$zone" --list-all; return 0 ;;
-        *)           err "fwchkzone: неизвестное поле '$field'"; return 2 ;;
+        *)           err "fwzone: неизвестное поле '$field'"; return 2 ;;
     esac
-    # списки: пусто → rc=1, иначе каждая строка — echo (построчно)
     if [ -n "$val" ]; then echo "$val"; return 0; else return 1; fi
 }
 
