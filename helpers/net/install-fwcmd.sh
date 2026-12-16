@@ -27,12 +27,15 @@
 #-> Использование:
 #    --------------
 #    Сам скрипт один, при установке создаёт симлинки на самого себя.
-#    Имя файла (симлинка), является первым аргументом (командой/функцией) при запуске скрипта. 
+#    Имя файла (симлинка), является первым аргументом (командой/функцией) при запуске скрипта.
 #    Отсюда:
 #    `fwcmd`.............................`firewall-cmd`  - Примет любое количество, любых аргументов.
 #                                                          Ответ будет получен от самомго firewall-cmd.
 #    `fwreload`.................`firewall-cmd --reload`  - Перечитает правила. Аргументы не требуются.
 #    `fwperm`................`firewall-cmd --permanent`  - Добавит/удалит соответствующее правило постоянно.
+#                                                          Примет любое количество, любых аргументов.
+#                                                          Ответ будет получен от самомго firewall-cmd.
+#    `fwdirect`.......................`fwperm --direct`  - Добавит/удалит direct правило постоянно.
 #                                                          Примет любое количество, любых аргументов.
 #                                                          Ответ будет получен от самомго firewall-cmd.
 #    `fwchk`.......`firewall-offline-cmd --check-config` - Проверит конфигурацию без применения.
@@ -74,12 +77,12 @@ ME_SELF="${SELF##*/}"
 ME_CLEAN="${ME_SELF%.*}"
 
 me_name="${0##*/}"
+PROGRAM="${me_name%*/}"
 ARGS=( "$@" )
 
 #-> Static vars:
-PROGRAM="fwcmd"
 BIN_DIR="/usr/local/bin"
-SYMLINKS=( "fwreload" "fwperm" "fwchk" "fwctl" )
+SYMLINKS=( "fwreload" "fwperm" "fwdirect" "fwrich" "fwchk" "fwctl" )
 AUTO_MODE=0
 DEF_OK_RE="true|success|^0$"
 DEF_FAIL_RE="false|Error|^1$"
@@ -99,7 +102,7 @@ TG_CONFIG="/etc/awg-bot.conf"
 # Выводить отладочные сообщения
 dbg=1
 
-[ "$TG_NOTIFY" = 1 ] && source "$TG_CONFIG" 
+[ "$TG_NOTIFY" = 1 ] && source "$TG_CONFIG"
 
 if [ -t 0 ]; then
     cmd()        { printf '[\033[1;33m✨\033[0m]#: ' >&2; printf '%q ' "$@" >&2; printf '\033[0m\n' >&2; }
@@ -112,7 +115,7 @@ if [ -t 0 ]; then
     die()  { printf '\033[1;31m ❌ CRITICAL:\033[0;1m [%s] - %s!\033[0m\n' "$me_name" "$*" >&2; exit 1; }
     prompt_yn() { local d="${2,,}"; [ "$d" = "y" ] && printf '\033[1m%s [Y/n]:\033[0m ' "$1" || printf '\033[1m%s [y/N]:\033[0m ' "$1"; }
 else
-    cmd()        { printf '[*]#: ' >&2; printf '%q ' "$@" >&2; printf '\n' >&2; }    
+    cmd()        { printf '[*]#: ' >&2; printf '%q ' "$@" >&2; printf '\n' >&2; }
     answer_box() { printf ' ⚡ %s\n' "$*"; }
     ok()        { local rc="$?" m="${1:-}"; [ -z "$m" ] && m="rc=${rc}"; [ "$rc" -eq 0 ] && printf ' √ %s\n' "$m" || printf ' ✘ %s\n' "$m"; return "$rc"; }
     tg_ask()     { [ -n "${BOT_TOKEN:-}" ] && [ -n "${ADMIN_ID:-}" ] || die "tg_ask: не заданы BOT_TOKEN/ADMIN_ID"; curl -s "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" -d chat_id="${ADMIN_ID}" -d text="${1:-Требуется подтверждение}" >/dev/null; die "tg_ask: ожидание ответа через getUpdates — не реализовано (заглушка)"; }
@@ -182,7 +185,7 @@ fwcmd_install() {
     if [ "$fail" -eq 0 ]; then ok "Установка завершена."; else err "Установлено частично: ${fail} симлинк(ов) не создан(о) — перечислено выше"; exit 1; fi
 }
 
-usage() { sed -n '25,43p' "${SELF}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '25,46p' "${SELF}" | sed 's/^# \{0,1\}//'; }
 install_usage() { sed -n '2,25p' "${SELF}" | sed 's/^# \{0,1\}//'; }
 ctl_usage() { sed -n '42,60p' "${SELF}" | sed 's/^# \{0,1\}//'; }
 
@@ -199,7 +202,7 @@ fwctl_cmd() {
         -rl|reload)       input_cmd "$fw_exec" --reload ;;
         -st|status)       run_cmd $fwctl_exec status $fw_service ;;   # сырой вывод, краски systemctl сохранены
         -cc|chk_conf)     input_cmd "$chk_cmd" "$chk_args" ;;
-        -j |journ)        run_cmd journalctl -xeu $fw_service ;;        
+        -j |journ)        run_cmd journalctl -xeu $fw_service ;;
         -h |--help)       ctl_usage ;;
           *) { err "Неизвестный аргумент '$1'"; ctl_usage; exit 2; } ;;
     esac
@@ -234,6 +237,7 @@ pwperm() {
     local rc=$?; [ "$rc" -eq 2 ] && warn "Ответ firewalld: $OUT"
     return "$rc"
 }
+
 # pw_exists zone|policy <имя>
 pw_exists() {
     "$fw_exec" --permanent "--get-$1s" 2>/dev/null | grep -qw "$2"
@@ -267,11 +271,38 @@ pw_cmd() {
     input_cmd -- "$fw_exec" --reload
 }
 
+### Rich rules:
+###############
+#fw_rich() {
+#  local action="$1" args="$@"
+#  case "$action" in
+#    --add)
+#      fwperm --zone="$zone" --add-rich-rule="$rule"
+#      [[ "$allReload" -eq 1 ]] && fwreload || true
+#      ;;
+#    --remove)
+#      fw $perm --zone="$zone" --remove-rich-rule="$rule"
+#      [[ "$allReload" -eq 1 ]] && fwreload || true
+#      ;;
+#    --list)
+#      fw --zone="${zone:-public}" --list-rich-rules
+#      ;;
+#    --check)
+#      fw $perm --zone="$zone" --query-rich-rule="$rule"
+#      ;;
+#    *)
+#      echo "Использование: fw_rich <--add|--remove|--list|--check> [zone] [rule]"
+#      return 1
+#      ;;
+#  esac
+#}
+
 fw_cmd() {
     [ "${me_name}" != "install-fwcmd.sh" ] && ([ "$1" = "-h" ] || [ "$1" = "--help" ]) && { usage; exit 0; }
     case "${me_name}" in
         fwreload)           input_cmd -- "$fw_exec" --reload ;;
         fwperm) [ $# -eq 0 ] && { err "fwperm требует аргументов"; usage; exit 2; }; declare -A RESP=([true]="success" [false]="error|fail" [answer]=""); input_cmd RESP -- "$fw_exec" --permanent "$@" && ok "success" || { [ "$?" -eq 2 ] && answer_box "Ответ команды: $OUT" || ok "отказ"; }; unset RESP ;;
+        fwdirect) [ $# -eq 0 ] && { err "fwdirect требует аргументов"; usage; exit 2; }; declare -A RESP=([true]="success" [false]="error|fail" [answer]=""); input_cmd RESP -- fwperm --direct "$@" && ok "success" || { [ "$?" -eq 2 ] && answer_box "Ответ команды: $OUT" || ok "отказ"; }; unset RESP ;;
         fwchk)              input_cmd -- "$chk_cmd" "$chk_args" ;;
         fwctl)              fwctl_cmd "$@" ;;
         install-fwcmd.sh)   fwcmd_install "$@" ;;
