@@ -287,32 +287,6 @@ pw_cmd() {
     input_cmd -- "$fw_exec" --reload
 }
 
-### Rich rules:
-###############
-#fw_rich() {
-#  local action="$1" args="$@"
-#  case "$action" in
-#    --add)
-#      fwperm --zone="$zone" --add-rich-rule="$rule"
-#      [[ "$allReload" -eq 1 ]] && fwreload || true
-#      ;;
-#    --remove)
-#      fw $perm --zone="$zone" --remove-rich-rule="$rule"
-#      [[ "$allReload" -eq 1 ]] && fwreload || true
-#      ;;
-#    --list)
-#      fw --zone="${zone:-public}" --list-rich-rules
-#      ;;
-#    --check)
-#      fw $perm --zone="$zone" --query-rich-rule="$rule"
-#      ;;
-#    *)
-#      echo "Использование: fw_rich <--add|--remove|--list|--check> [zone] [rule]"
-#      return 1
-#      ;;
-#  esac
-#}
-
 fw_cmd() {
     [ "${me_name}" != "install-fwcmd.sh" ] && ([ "$1" = "-h" ] || [ "$1" = "--help" ]) && { usage; exit 0; }
     case "${me_name}" in
