@@ -153,7 +153,7 @@ OUT=""      # вывод последней команды из overlay_cmd
 RC=0        # реальный код последней команды из overlay_cmd
 
 BIN_DIR="/usr/local/bin"
-SYMLINKS=( "fwreload" "fwperm" "fwdirect" "fwchk" "fwctl" "fwpanic" "fwport" "fwservice" "fwchkzone" "fwchknet" "fwstate" "fwrich" "fwmss" )
+SYMLINKS=( "fwreload" "fwperm" "fwdirect" "fwchk" "fwctl" "fwpanic" "fwport" "fwservice" "fwiface" "fwzone" "fwstate"  "fwnet" "fwrich" "fwmss" )
 
 fw_exec="firewall-cmd"
 chk_cmd="firewall-offline-cmd"
