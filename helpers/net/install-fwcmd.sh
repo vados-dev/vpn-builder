@@ -87,13 +87,17 @@ PROGRAM="${me_name%*}"
 ARGS=( "$@" )
 
 #-> Static vars:
-BIN_DIR="/usr/local/bin"
-SYMLINKS=( "fwreload" "fwperm" "fwdirect" "fwchk" "fwctl" )
+# Выводить отладочные сообщения
+dbg=1
+VERSION="v0.1.0"
 AUTO=0
 DEF_OK_RE="true|success|^0$"
 DEF_FAIL_RE="false|Error|^1$"
 OUT=""      # вывод последней команды из overlay_cmd
 RC=0        # реальный код последней команды из overlay_cmd
+
+BIN_DIR="/usr/local/bin"
+SYMLINKS=( "fwreload" "fwperm" "fwdirect" "fwchk" "fwctl" )
 
 fw_exec="firewall-cmd"
 chk_cmd=firewall-offline-cmd
