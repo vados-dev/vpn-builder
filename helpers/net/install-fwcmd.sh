@@ -77,7 +77,7 @@ ME_SELF="${SELF##*/}"
 ME_CLEAN="${ME_SELF%.*}"
 
 me_name="${0##*/}"
-PROGRAM="${me_name%*/}"
+PROGRAM="${me_name%*}"
 ARGS=( "$@" )
 
 #-> Static vars:
