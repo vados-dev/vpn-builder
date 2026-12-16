@@ -291,6 +291,7 @@ fw_cmd() {
     [ "${me_name}" != "install-fwcmd.sh" ] && ([ "$1" = "-h" ] || [ "$1" = "--help" ]) && { usage; exit 0; }
     case "${me_name}" in
         fwreload)           input_cmd -- "$fw_exec" --reload ;;
+        fwrun2perm)         input_cmd -- "$fw_exec" --runtime-to-permanent ;;
         fwperm) [ $# -eq 0 ] && { err "fwperm требует аргументов"; usage; exit 2; }; declare -A RESP=([true]="success" [false]="error|fail" [answer]=""); input_cmd RESP -- "$fw_exec" --permanent "$@" && ok "success" || { [ "$?" -eq 2 ] && answer_box "Ответ команды: $OUT" || ok "отказ"; }; unset RESP ;;
         fwdirect) [ $# -eq 0 ] && { err "fwdirect требует аргументов"; usage; exit 2; }; declare -A RESP=([true]="success" [false]="error|fail" [answer]=""); input_cmd RESP -- fwperm --direct "$@" && ok "success" || { [ "$?" -eq 2 ] && answer_box "Ответ команды: $OUT" || ok "отказ"; }; unset RESP ;;
         fwchk)              input_cmd -- "$chk_cmd" "$chk_args" ;;
@@ -302,3 +303,18 @@ fw_cmd() {
 }
 
 fw_cmd "$@"
+
+#-> Агенту
+# Ниже функции, которых не хватает, но они из другого скрипта, тут философия дугая.
+# Обязательно учитываем возможность того, что некоторые функции используются для проверок
+# и должны вернуть сухой результат в виде имени зоны, имени интерфейса и т.п.
+# Например "fwreload" у нпас она вызывается по другому ту логику и оставляем,
+# эту функцию не переносим, но надо проверить, чтобы из скрипита она вернула 0 или 1.
+# После проверки, если всё норм, удаляем её и забываем.
+# Сокращение для reload
+#fwreload() { fw --reload; }
+
+# Следующую надо адаптировать под использование ключа -f|full с "fwreload",
+# добавить в справку и проверить.
+# Полный reload (сбрасывает также ICMP-настройки)
+#fwreload() { fw --complete-reload; }
