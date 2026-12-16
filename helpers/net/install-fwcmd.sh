@@ -108,6 +108,7 @@ ME_SELF="${SELF##*/}"
 ME_CLEAN="${ME_SELF%.*}"
 
 me_name="${0##*/}"
+PROGRAM="${me_name%*}"
 ARGS=( "$@" )
 
 #-> Static vars:
@@ -141,10 +142,10 @@ ok_box() { cecho sG ${LINE}; cecho sW "  $*"; cecho sG ${LINE}; }
 cmd() { cecho sY "[✨]#: $(printf '%q ' "$@")" >&2; }
 answer_box() { cecho sY " ⚡ $*"; }
 ok() { local rc="$?" m="${1:-}"; [ -z "$m" ] && m="rc=${rc}"; [ "$rc" -eq 0 ] && ok_color " √ $m" || err_color " ✘ $m"; return "$rc"; }
-log()  { cecho sB " 📋 INFO: [$me_name] - $*."; }
-warn() { cprintf sY " ⚡ WARN:" >&2; cprintf sW " [$me_name] - $*." >&2; printf '\n' >&2; }
-err()  { cprintf R  " ⚫ ERROR:" >&2; cprintf sW " [$me_name] - $*!" >&2; printf '\n' >&2; }
-die()  { cprintf sR " ❌ CRITICAL: [$me_name] - $*!" >&2; printf '\n' >&2; exit 1; }
+log()  { cprintf sW " 📋" cprintf sB " INFO:" cprintf sW "[" cprintf sM "$PROGRAM" cecho sW "] - $*."; }
+warn() { cprintf sY " ⚡ WARN:" >&2; cprintf sW " [" cprintf sM "$PROGRAM" cprintf sW "] - $*." >&2; printf '\n' >&2; }
+err()  { cprintf sR " ⚫ ERROR:" >&2; cprintf sW " [" cprintf sM "$PROGRAM" cprintf sW "] - $*!" >&2; printf '\n' >&2; }
+die()  { cprintf sR " ❌ CRITICAL:" cprintf sW "[" cprintf sM "$PROGRAM" cprintf sW "] - $*!" >&2; printf '\n' >&2; exit 1; }
 prompt_yn() { local s="[y/N/q]"; [ "${2,,}" = "y" ] && s="[Y/n/q]"; cprintf sW "$1 $s: "; }
 
 #-> Человекочитаемое резюме для сухих проверок — только в stderr, чтобы stdout оставался данными.
