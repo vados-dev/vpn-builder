@@ -376,36 +376,40 @@ fwservice_cmd() {
     return "$found"
 }
 
-# fwchkzone <iface> — где интерфейс, NAT в зоне, порты/сервисы, rich, policies
+### fwchkzone <zone> [поле] — запрос свойств зоны.
+#   Поля: nat|masq (yes/no) | interfaces|sources|services|ports|rich|target|description (списки через пробел) | all.
+#   Списки — одна строка через пробел: удобно в for и grep -w. rc: 0 есть данные, 1 пусто, 2 ошибка.
 fwchkzone_cmd() {
-    local iface="${1:-}"
-    [ -n "$iface" ] || die "fwchkzone: укажите интерфейс"
-    local found=1 mode m z p ing eg
-    for mode in "" "--permanent"; do
-        [ -n "$mode" ] && m="permanent" || m="runtime"
-        z="$($fw_exec $mode --get-zone-of-interface="$iface" 2>/dev/null)"
-        [ -z "$z" ] && continue
-        found=0
-        echo "zone=$z mode=$m iface=$iface"
-        echo "zone=$z mode=$m masquerade=$($fw_exec $mode --zone="$z" --query-masquerade 2>/dev/null)"
-        echo "zone=$z mode=$m sources=$($fw_exec $mode --zone="$z" --list-sources 2>/dev/null | tr '\n' ',')"
-        echo "zone=$z mode=$m services=$($fw_exec $mode --zone="$z" --list-services 2>/dev/null | tr '\n' ',')"
-        echo "zone=$z mode=$m ports=$($fw_exec $mode --zone="$z" --list-ports 2>/dev/null | tr '\n' ',')"
-        echo "zone=$z mode=$m rich=$($fw_exec $mode --zone="$z" --list-rich-rules 2>/dev/null | tr '\n' ';')"
-        for p in $($fw_exec --permanent --get-policies 2>/dev/null); do
-            ing="$($fw_exec --permanent --policy="$p" --get-ingress-zones 2>/dev/null)"
-            eg="$($fw_exec --permanent --policy="$p" --get-egress-zones 2>/dev/null)"
-            echo "$ing" | grep -qw "$z" && echo "policy_ingress=$p mode=permanent zones=$(echo "$ing" | tr '\n' ',')"
-            echo "$eg" | grep -qw "$z" && echo "policy_egress=$p mode=permanent zones=$(echo "$eg" | tr '\n' ',')"
-        done
-    done
-    return "$found"
+    local zone="${1:-}" field="${2:-all}" mode=""
+    [ "$zone" = "-h" ] || [ "$zone" = "--help" ] && { cecho sW "fwchkzone <zone> [nat|interfaces|sources|services|ports|rich|target|all] — свойства зоны (runtime; без zone= выведет permanent-вид: флаг --perm)"; return 0; }
+    case "$zone" in --perm|--permanent) mode="--permanent"; zone="${2:-}"; field="${3:-all}";; esac
+    [ -n "$zone" ] || { err "fwchkzone: укажите зону"; return 2; }
+
+    local val=""
+    case "$field" in
+        nat|masq)
+            local yesno="no"
+            if [ -n "$mode" ]; then pwperm --zone="$zone" --query-masquerade >/dev/null 2>&1 && yesno="yes"
+            else $fw_exec --zone="$zone" --query-masquerade >/dev/null 2>&1 && yesno="yes"; fi
+            echo "$yesno"; [ "$yesno" = "yes" ] && return 0 || return 1 ;;
+        target)      if [ -n "$mode" ]; then pwperm --zone="$zone" --get-target 2>/dev/null; else $fw_exec --zone="$zone" --get-target 2>/dev/null; fi; return 0 ;;
+        interfaces)  val="$($fw_exec $mode --zone="$zone" --list-interfaces 2>/dev/null)" ;;
+        sources)     val="$($fw_exec $mode --zone="$zone" --list-sources 2>/dev/null)" ;;
+        services)    val="$($fw_exec $mode --zone="$zone" --list-services 2>/dev/null)" ;;
+        ports)       val="$($fw_exec $mode --zone="$zone" --list-ports 2>/dev/null)" ;;
+        rich)        val="$($fw_exec $mode --zone="$zone" --list-rich-rules 2>/dev/null)" ;;
+        policies)    val="$($fw_exec --permanent --get-policies 2>/dev/null | while read -r p; do $fw_exec --permanent --policy="$p" --get-ingress-zones 2>/dev/null | grep -qw "$zone" && echo "$p"; done)" ;;
+        all)         hdr "Зона $zone ${mode:+(permanent)}"; run_cmd "$fw_exec" $mode --zone="$zone" --list-all; return 0 ;;
+        *)           err "fwchkzone: неизвестное поле '$field'"; return 2 ;;
+    esac
+    # списки: пусто → rc=1, иначе каждая строка — echo (построчно)
+    if [ -n "$val" ]; then echo "$val"; return 0; else return 1; fi
 }
 
-# fwchknet <ip|подсеть> — sources зон, rich-правила, sources политик
-fwchknet_cmd() {
+# fwnet <ip|подсеть> — sources зон, rich-правила, sources политик
+fwnet_cmd() {
     local net="${1:-}"
-    [ -n "$net" ] || die "fwchknet: укажите IP или подсеть"
+    [ -n "$net" ] || die "fwnet: укажите IP или подсеть"
     local found=1 mode m z p
     for mode in "" "--permanent"; do
         [ -n "$mode" ] && m="permanent" || m="runtime"
@@ -420,38 +424,48 @@ fwchknet_cmd() {
     return "$found"
 }
 
-### fwstate — глаза
-####################
+### fwstate — полная инфа по объектам.
+#   fwstate state|default|panic                  — общее состояние
+#   fwstate lst_zones|act_zones                  — все зоны / активные (с привязками)
+#   fwstate zone <имя>                           — всё по зоне
+#   fwstate lst_policies|policy <имя>            — политики
+#   fwstate direct                               — direct-правила (permanent)
+#   fwstate iface <имя>                          — всё по интерфейсу: контроллер, зоны, NAT
+#   fwstate summary                              — сводка по хосту
 fwstate_cmd() {
-    case "${1:---state}" in
-        --state)           run_cmd "$fw_exec" --state ;;
-        --default)         echo "default_zone=$($fw_exec --get-default-zone 2>/dev/null)" ;;
-        --list-all)        local z="${2:-$(ctx_zone)}"; hdr "Зона $z (runtime)"; run_cmd "$fw_exec" --zone="$z" --list-all ;;
-        --list-all-zones)  run_cmd "$fw_exec" --list-all-zones ;;
-        --policies)        local p; for p in $($fw_exec --permanent --get-policies 2>/dev/null); do hdr "Политика $p (permanent)"; run_cmd "$fw_exec" --permanent --policy="$p" --info-policy; done ;;
-        --direct)          run_cmd "$fw_exec" --permanent --direct --get-all-rules ;;
-        -h|--help)         cecho sW "fwstate: --state | --default | --list-all [зона] | --list-all-zones | --policies | --direct | --summary" ;;
-        --summary)
-            local zd zi zs zz
-            zd="$($fw_exec --get-default-zone 2>/dev/null)"
-            zi="$(ctx_def_iface)"
-            zs="$(ctx_def_subnet "$zi")"
-            zz="$($fw_exec --get-zone-of-interface="$zi" 2>/dev/null)"
-            hdr "fwstate --summary @$(hostname) $(date '+%H:%M %d.%m.%Y')"
+    local obj="${1:-summary}" name="${2:-}"
+    case "$obj" in
+        state)        run_cmd "$fw_exec" --state ;;
+        panic)        cecho sW "panic: $($fw_exec --query-panic 2>/dev/null)" ;;
+        default)      q_val "$($fw_exec --get-default-zone 2>/dev/null)" ;;
+        lst_zones)    $fw_exec --get-zones 2>/dev/null ;;
+        act_zones)    run_cmd "$fw_exec" --get-active-zones ;;
+        zone)
+            [ -n "$name" ] || { err "fwstate zone требует <имя>"; return 2; }
+            run_cmd "$fw_exec" --info-zone="$name" ;;
+        lst_policies) $fw_exec --permanent --get-policies 2>/dev/null ;;
+        policy)
+            [ -n "$name" ] || { err "fwstate policy требует <имя>"; return 2; }
+            run_cmd "$fw_exec" --permanent --info-policy="$name" ;;
+        direct)       run_cmd "$fw_exec" --permanent --direct --get-all-rules ;;
+        iface)
+            [ -n "$name" ] || name="$(ctx_def_iface)"
+            hdr "Интерфейс $name"
+            fwiface_cmd "$name" all 1>&2 2>/dev/null || true   # человеческое — в stderr дублируется хедером
+            fwiface_cmd "$name" all ;;
+        summary)
+            local zi zz
+            zi="$(ctx_def_iface)"; zz="$(fwiface_cmd "$zi" zone 2>/dev/null)"
+            hdr "fwstate summary @$(hostname) $(date '+%H:%M %d.%m.%Y')"
             cecho sW " state ........$($fw_exec --state 2>/dev/null)"
             cecho sW " panic ........$($fw_exec --query-panic 2>/dev/null)"
-            cecho sW " default zone .$zd"
-            cecho sW " def iface ....${zi:-не найден}"
-            [ -n "$zs" ] && cecho sW " def subnet ...$zs"
-            cecho sW " iface zone ...${zz:-—}"
-            if [ -n "$zz" ]; then
-                cecho sW " nat(masq) ....$($fw_exec --zone="$zz" --query-masquerade 2>/dev/null)"
-                hdr "Зона $zz"
-                run_cmd "$fw_exec" --zone="$zz" --list-all
-            fi
-            cecho sW " policies .....$($fw_exec --permanent --get-policies 2>/dev/null | tr '\n' ' ')"
-            ;;
-        *) err "Неизвестный аргумент '${1:-}'"; cecho sW "fwstate: --state | --default | --list-all [зона] | --list-all-zones | --policies | --direct | --summary"; exit 2 ;;
+            cecho sW " default ......$($fw_exec --get-default-zone 2>/dev/null)"
+            cecho sW " def iface ....${zi:-—} (зона: ${zz:-—}, контроллер: $(fwiface_cmd "$zi" controller 2>/dev/null || echo —))"
+            cecho sW " nat ..........$(fwchkzone_cmd "${zz:-public}" nat 2>/dev/null || echo нет)"
+            cecho sW " zones ........$($fw_exec --get-zones 2>/dev/null | tr '\n' ' ')"
+            cecho sW " active .......$($fw_exec --get-active-zones 2>/dev/null | grep -E '^[a-z]' | tr '\n' ' ')"
+            cecho sW " policies .....$($fw_exec --permanent --get-policies 2>/dev/null | tr '\n' ' ')" ;;
+        *)            err "Неизвестный объект '$obj'"; cecho sW "объекты: state|default|panic|lst_zones|act_zones|zone|lst_policies|policy|direct|iface|summary"; return 2 ;;
     esac
 }
 
@@ -597,10 +611,11 @@ fw_cmd() {
         fwdirect)  fwdirect_cmd "$@" ;;
         fwchk)     input_cmd -- "$chk_cmd" "$chk_args" ;;
         fwctl)     fwctl_cmd "$@" ;;
+        fwiface)   fwiface_cmd "$@" ;;
         fwport)    fwport_cmd "$@"; local rc=$?; [ "$rc" -eq 0 ] && cok "найдено (stdout: строки place=...)" || cbad "не найдено"; return "$rc" ;;
         fwservice) fwservice_cmd "$@"; local rc=$?; [ "$rc" -eq 0 ] && cok "найдено (stdout: строки place=...)" || cbad "не найдено"; return "$rc" ;;
-        fwchkzone) fwchkzone_cmd "$@"; local rc=$?; [ "$rc" -eq 0 ] && cok "интерфейс найден (stdout: разбор)" || cbad "интерфейс не найден ни в одной зоне"; return "$rc" ;;
-        fwchknet)  fwchknet_cmd "$@"; local rc=$?; [ "$rc" -eq 0 ] && cok "источник найден (stdout: строки place=...)" || cbad "источник не найден"; return "$rc" ;;
+        fwzone)    fwzone_cmd "$@" ;;
+        fwnet)     fwnet_cmd "$@"; local rc=$?; [ "$rc" -eq 0 ] && cok "источник найден (stdout: строки place=...)" || cbad "источник не найден"; return "$rc" ;;
         fwstate)   fwstate_cmd "$@" ;;
         fwrich)    fwrich_cmd "$@" ;;
         fwmss)     fwmss_cmd "$@" ;;
