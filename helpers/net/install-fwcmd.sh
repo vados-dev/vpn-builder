@@ -82,7 +82,7 @@ ARGS=( "$@" )
 
 #-> Static vars:
 BIN_DIR="/usr/local/bin"
-SYMLINKS=( "fwreload" "fwperm" "fwdirect" "fwrich" "fwchk" "fwctl" )
+SYMLINKS=( "fwreload" "fwperm" "fwdirect" "fwchk" "fwctl" )
 AUTO_MODE=0
 DEF_OK_RE="true|success|^0$"
 DEF_FAIL_RE="false|Error|^1$"
