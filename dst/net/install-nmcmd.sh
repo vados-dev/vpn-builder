@@ -38,22 +38,24 @@
 #    Имя файла (симлинка) — первый аргумент (команда) при запуске. Отсюда:
 #    `nmcmd`..........................`nmcli` - Примет любое количество, любых аргументов.
 #                                               Ответ — сырой вывод nmcli.
-#    `nmimport <тип> <файл>`.........`nmcli connection import type <тип> file <файл>`.
+#    `nmimport <тип> <файл>`.........`nmcli con import type <тип> file <файл>`.
 #                                       Тип — любой, что умеет NM: wireguard, vpn,
 #                                       ethernet, wifi, ovs, bond... (полный список:
 #                                       "nmcli -f TYPE connection show" или man nm-settings-nmcli).
 #                                       Имя соединения = имя файла без расширения.
 #                                       Пример: nmimport wireguard ~/awg-ams.conf
 #                                               nmimport vpn ~/office.nmconnection-впн
-#    `nmexport <имя>`.................`nmcli connection export <имя>` — в stdout.
+#    `nmexport <имя>`.................`nmcli con export <имя>` — в stdout.
 #                                       ВНИМАНИЕ: включает PrivateKey. Перенаправляйте в файл 600.
-#    `nmup <имя>`.....................`nmcli connection up <имя>` — поднять соединение.
-#    `nmdown <имя>`...................`nmcli connection down <имя>` — опустить (спросит подтверждение).
-#    `nmls [--active]`................`nmcli connection show` — список профилей.
-#    `nmshow <имя>`...................`nmcli connection show <имя>` — всё дерево свойств.
-#    `nmget <свойство> <имя>`.........`nmcli -g <свойство> connection show <имя>` — одно значение,
+#    `nmup <имя>`.....................`nmcli con up <имя>` — поднять соединение.
+#    `nmdown <имя>`...................`nmcli con down <имя>` — опустить (спросит подтверждение).
+#    `nmreload <имя>`.................`nmcli con reload <имя>` — перечитать.
+#    `nmdel <имя>`....................`nmcli con down <имя>` — удалить (спросит подтверждение).
+#    `nmls [--active]`................`nmcli con show` — список профилей.
+#    `nmshow <имя>`...................`nmcli con show <имя>` — всё дерево свойств.
+#    `nmget <свойство> <имя>`.........`nmcli -g <свойство> con show <имя>` — одно значение,
 #                                       без шапки — для скриптов и разбора.
-#    `nmmod <имя> <изменения...>`.....`nmcli connection modify <имя> ...` — любой синтаксис:
+#    `nmmod <имя> <изменения...>`.....`nmcli con modify <имя> ...` — любой синтаксис:
 #                                       nmmod awg-ams +ipv4.routes "10.20.0.0/16"
 #                                       nmmod awg-ams ipv4.never-default yes
 #                                       nmmod awg-ams connection.zone vpn-tunnel
@@ -90,9 +92,7 @@
 set -o pipefail
 
 _c() { [ $# == 0 ] && printf "\e[0m" || printf "$1" | sed 's/\(.\)/\1;/g;s/\([SDIUFNHT]\)/2\1/g;s/\([KRGYBMCW]\)/3\1/g;s/\([krgybmcw]\)/4\1/g;y/SDIUFNHTsdiufnhtKRGYBMCWkrgybmcw/12345789123457890123456701234567/;s/^\(.*\);$/\\e[\1m/g'; }
-#[ $# == 0 ] && cecho() { printf "$(_c "$1")%b\033[0m\n" "$2"; }; ok_color() { cecho Gs "$*"; }; err_color() { cecho Rs "$*"; } || cecho() { printf '%b\n' "$2"; }; ok_color() { echo "$*"; }; err_color() { echo "$*"; }
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then cecho() { printf "$(_c "$1")%b\033[0m\n" "$2"; }; ok_color() { cecho Gs "$*"; }; err_color() { cecho Rs "$*"; }; else cecho() { printf '%b\n' "$2"; }; ok_color() { echo "$*"; }; err_color() { echo "$*"; }; fi
-# --- cprintf: как cecho, но без перевода строки (нужен только для продолжаемых строк) ---
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then cprintf() { printf "$(_c "$1")%b" "$2"; }; else cprintf() { printf '%b' "$2"; }; fi
 
 #-> Dynamic vars:
@@ -107,10 +107,10 @@ me_name="${0##*/}"
 ARGS=( "$@" )
 
 #-> Static vars:
-VERSION="1.0.0"
+VERSION="v0.2.1"
 PROGRAM="nmcmd"
 BIN_DIR="/usr/local/bin"
-SYMLINKS=( "nmimport" "nmexport" "nmup" "nmdown" "nmls" "nmshow" "nmget" "nmmod" "nmctl" )
+SYMLINKS=( "nmimport" "nmexport" "nmup" "nmdown" "nmreload" "nmdel" "nmls" "nmshow" "nmget" "nmmod" "nmctl" )
 AUTO_MODE=0
 DEF_OK_RE="true|success|^0$"
 DEF_FAIL_RE="false|Error|^1$"
@@ -235,7 +235,14 @@ nmcmd_install() {
             fail=$((fail+1))
         fi
     done
-    [ -f "$SELF" ] && [ "${SELF%/*}" != "$BIN_DIR" ] && { rm -f "$SELF"; log "Установщик удалён: ${SELF}"; }
+    # чистим только временное: mktemp-копию убирает trap, а SELF удаляем, только если сам лежит во временном каталоге (скачали в /tmp и запустили)
+    local self_dir="${SELF%/*}"
+    if [ -f "$SELF" ] && [ "$self_dir" != "$BIN_DIR" ]; then
+        case "$self_dir" in
+            /tmp|/var/tmp|/dev/shm|"${TMPDIR:-/tmp}")
+                rm -f "$SELF"; log "Установщик удалён: ${SELF}" ;;
+        esac
+    fi
     trap - EXIT
     if [ "$fail" -eq 0 ]; then ok "Установка завершена."; else err "Установлено частично: ${fail} симлинк(ов) не создан(о) — перечислено выше"; exit 1; fi
 }
@@ -248,8 +255,9 @@ nm_cmd() {
         nmimport) [ $# -lt 2 ] && { err "nmimport требует <тип> <файл>"; usage; exit 2; }; input_cmd -- "$nm_exec" con import type "$1" file "$2" ;;
         nmexport)          [ $# -eq 0 ] && { err "nmexport требует <имя-соединения>"; usage; exit 2; }; run_cmd "$nm_exec" con export "$1" ;;
         nmup)              [ $# -eq 0 ] && { err "nmup требует <имя-соединения>"; usage; exit 2; }; input_cmd -- "$nm_exec" con up "$1" ;;
-        nmdown)            [ $# -eq 0 ] && { err "nmdown требует <имя-соединения>"; usage; exit 2; }; confirm "Опустить соединение '$1'?" "n" && input_cmd -- "$nm_exec" con down "$1" ;;
-        nmdel)             [ $# -eq 0 ] && { err "nmdel требует <имя-соединения>"; usage; exit 2; }; confirm "Удалить соединение '$1'?" "n" && input_cmd -- "$nm_exec" con delete "$1" ;;
+        nmdown)            [ $# -eq 0 ] && { err "nmdown требует <имя-соединения>"; usage; exit 2; }; confirm "Опустить соединение '$1'?" "y" && input_cmd -- "$nm_exec" con down "$1" ;;
+        nmreload)          [ $# -eq 0 ] && { err "nmreload требует <имя-соединения>"; usage; exit 2; }; input_cmd -- "$nm_exec" con reload "$1" ;;
+        nmdel)             [ $# -eq 0 ] && { err "nmdel требует <имя-соединения>"; usage; exit 2; }; confirm "Удалить соединение '$1'?" "y" && input_cmd -- "$nm_exec" con delete "$1" ;;
         nmls)              run_cmd "$nm_exec" con show "$@" ;;
         nmshow)            [ $# -eq 0 ] && { err "nmshow требует <имя-соединения>"; usage; exit 2; }; run_cmd "$nm_exec" con show "$1" ;;
         nmget)             [ $# -lt 2 ] && { err "nmget требует <свойство> <имя-соединения>"; usage; exit 2; }; run_cmd "$nm_exec" -g "$1" con show "$2" ;;
