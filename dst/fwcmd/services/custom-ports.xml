@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<service>
+  <port port="111" protocol="tcp"/>
+  <port port="20048" protocol="tcp"/>
+  <port port="2377" protocol="tcp"/>
+  <port port="7946" protocol="tcp"/>
+  <port port="7946" protocol="udp"/>
+  <port port="4789" protocol="udp"/>
+  <port port="27637" protocol="tcp"/>
+  <port port="3333" protocol="tcp"/>
+  <port port="2376" protocol="tcp"/>
+</service>

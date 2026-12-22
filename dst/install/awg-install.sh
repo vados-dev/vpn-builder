@@ -1,48 +1,148 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
-# AmneziaWG server installer
-# https://github.com/varckin/amneziawg-install
+set -o pipefail
 
-RED='\033[0;31m'
-ORANGE='\033[0;33m'
-GREEN='\033[0;32m'
-NC='\033[0m'
+### Colors:
+###########
+_c() { [ $# == 0 ] && printf "\e[0m" || printf "$1" | sed 's/\(.\)/\1;/g;s/\([SDIUFNHT]\)/2\1/g;s/\([KRGYBMCW]\)/3\1/g;s/\([krgybmcw]\)/4\1/g;y/SDIUFNHTsdiufnhtKRGYBMCWkrgybmcw/12345789123457890123456701234567/;s/^\(.*\);$/\\e[\1m/g'; }
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then cecho() { printf "$(_c "$1")%b\033[0m\n" "$2"; }; ok_color() { cecho Gs "$*"; }; err_color() { cecho Rs "$*"; }; else cecho() { printf '%b\n' "$2"; }; ok_color() { echo "$*"; }; err_color() { echo "$*"; }; fi
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then cprintf() { printf "$(_c "$1")%b\033[0m" "$2"; }; else cprintf() { printf '%b' "$2"; }; fi
 
-AMNEZIAWG_DIR="/etc/amnezia/amneziawg"
+RED=$(_c R); ORANGE=$(_c Y); GREEN=$(_c G); NC=$(_c);
 
-# AmneziaWG protocol version written into the generated configs.
-#   3 = AmneziaWG 3.1 (default for the RHEL family)
-#   2 = AmneziaWG 2.0 (legacy; always used on Debian/Ubuntu)
-# Force the legacy format with the --awg2 flag.
+#-> Dynamic vars:
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+SELF_DIR="$(dirname "${SELF}")"
+PARENT_DIR="$(dirname "${SELF_DIR}")"
+
+ME_SELF="${SELF##*/}"
+ME_CLEAN="${ME_SELF%.*}"
+
+me_name="${0##*/}"
+PROGRAM="${me_name%.*}"
+ARGS=( "$@" )
+
+#-> Static vars:
+# Выводить отладочные сообщения
+dbg=1
+VERSION="v0.0.1"
+AUTO=0
+DEF_OK_RE="true|success|^0$"
+DEF_FAIL_RE="false|Error|^1$"
+OUT=""      # вывод последней команды из overlay_cmd
+RC=0        # реальный код последней команды из overlay_cmd
+
+SYSCONF_DIR="/etc"
+VPN_DIR="${SYSCONF_DIR}/VPN"
+VPN_CONFIGS="${VPN_DIR}/configs"
+VPN_HELPERS="${VPN_DIR}/helpers"
+VPN_SCRIPTS="${VPN_HELPERS}/scripts"
+
+AMNEZIAWG_DIR="${SYSCONF_DIR}/amnezia/amneziawg"
+
+# Устанавливается в функции и по запросу, определяет AWG_IF с которым работаем дальше
+# При AUTO=1, берётся значение fallback из AWG_IF. 
+AWG_IFACE=""
+AWG_IF="${AWG_IFACE:-awg31}"
+# Устанавливается в функции и по запросу
+EXT_IF=""
+AWG_SERVICE="awg-quick@${AWG_IF}"
+CLIENTS_HOME="${VPN_CONFIGS}/${AWG_IF}/clients"
+SCRIPTS_DIR="${VPN_CONFIGS}/${AWG_IF}/scripts"
+
+dnf_kmod_pkgs="kmod-amneziawg amneziawg-tools qrencode"
+dnf_dkms_pkgs="amneziawg-dkms amneziawg-tools qrencode"
+
+# Версия протокола AmneziaWG, записанная в сгенерированные конфигурации.
+#   3 = AmneziaWG 3.1 (по умолчанию для семейства RHEL)
+#   2 = AmneziaWG 2.0 (устаревшая версия; всегда используется в Debian/Ubuntu)
+# Принудительно используйте устаревший формат с помощью флага --awg2.
 AWG2=0
+
+#-> Telegram bot vars:
+TG_NOTIFY=1
+TG_CONFIG="/etc/awg-bot.conf"
+
+[ "$TG_NOTIFY" = 1 ] && source "$TG_CONFIG" 2>/dev/null || true
+
+LINE='━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━'
+hdr() { cecho sB ${LINE}; cecho sW "  $*"; cecho sB ${LINE}; }
+ok_box() { cecho sG ${LINE}; cecho sW "  $*"; cecho sG ${LINE}; }
+cmd() { cecho sY "[✨]#: $(printf '%q ' "$@")" >&2; }
+answer_box() { cprintf sW " ["; cprintf sY "⚡"; cecho sW "] $*"; }
+ok() { local rc="$?" m="${1:-}"; [ -z "$m" ] && m="rc=${rc}"; [ "$rc" -eq 0 ] && ok_color " √ $m" || err_color " ✘ $m"; return "$rc"; }
+log()  { cprintf sW " 📋"; cprintf sB " INFO:"; cprintf sW "["; cprintf sM "$PROGRAM"; cecho sW "] - $*."; }
+warn() { cprintf sY " ⚡ WARN:" >&2; cprintf sW " ["; cprintf sM "$PROGRAM"; cprintf sW "] - $*." >&2; printf '\n' >&2; }
+err()  { cprintf sR " ⚫ ERROR:" >&2; cprintf sW " ["; cprintf sM "$PROGRAM"; cprintf sW "] - $*!" >&2; printf '\n' >&2; }
+die()  { cprintf sR " ❌ CRITICAL:"; cprintf sW "["; cprintf sM "$PROGRAM"; cprintf sW "] - $*!" >&2; printf '\n' >&2; exit 1; }
+prompt_yn() { local s="[y/N/q]"; [ "${2,,}" = "y" ] && s="[Y/n/q]"; cprintf sW "$1 $s: "; }
+
+tg_notify() { [ -n "${BOT_TOKEN:-}" ] && [ -n "${ADMIN_ID:-}" ] || die "tg_notify: не заданы BOT_TOKEN/ADMIN_ID"; curl -s "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" -d chat_id="${ADMIN_ID}" -d text="$*" >/dev/null; }
+tg_ask()    { [ -n "${BOT_TOKEN:-}" ] && [ -n "${ADMIN_ID:-}" ] || die "tg_ask: не заданы BOT_TOKEN/ADMIN_ID"; curl -s "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" -d chat_id="${ADMIN_ID}" -d text="${1:-Требуется подтверждение}" >/dev/null; die "tg_ask: ожидание ответа через getUpdates — не реализовано (заглушка)"; }
+
+ask() { local a d="${2:-Y}"; if [ -t 0 ]; then read -r -p "$(prompt_yn "${1:-Продолжить?}" "$d")" a < /dev/tty; a="${a:-$d}"; case "${a,,}" in y|yes) return 0;; *) return 1;; esac; else tg_ask "$1"; fi; }
+confirm() {
+  local a d="${2:-n}"
+  [ "${AUTO:-0}" = "1" ] && { log "Автоподтверждение (AUTO=1)"; return 0; }
+  [ -t 0 ] && [ -t 1 ] || die "Нет интерактивного терминала — используйте AUTO=1 (./awg-tune.sh 1)"
+  read -r -p "$(prompt_yn "${1:-Уверены?}" "$d")" a < /dev/tty || die "Поток ввода закрыт — используйте AUTO=1 (./awg-tune.sh 1)"
+  a="${a:-$d}"
+  case "${a,,}" in
+    q|quit) warn "Выход"; cprintf sW " 🔚 Очередь не применена.\n" >&2; exit 0 ;;
+    y|yes) return 0 ;;
+    *) warn "Отменено пользователем"; return 1 ;;
+  esac
+}
+
+overlay_cmd() {
+  local fork="$1"; shift; [ "$1" = "--" ] && shift
+  local out rc v msg
+  out="$("$@")"; rc=$?
+  RC="$rc"; OUT="$out"
+  if [ "$fork" = "--" ]; then
+    if [ "$rc" -eq 0 ] && [[ "$out" =~ (${DEF_OK_RE}) ]]; then v=0; msg="$out"
+    elif [ "$rc" -eq 0 ] && [ -z "$out" ]; then v=0; msg="успех без вывода"
+    elif [[ "$out" =~ (${DEF_FAIL_RE}) ]] || [ "$rc" -ne 0 ]; then v=1; msg="$out"
+    else
+      [ "$dbg" -eq 1 ] && answer_box "Неожиданный вывод: ${out:-пусто}"
+      [ "${TG_NOTIFY:-0}" = 1 ] && tg_notify "${me_name}: неожиданный вывод: ${out:-пусто}"
+      v=1; msg=""
+    fi
+    [ "$v" -eq 0 ] && ok "$msg" || err "${msg:-неожиданный вывод}"
+    return "$v"
+  fi
+  [[ "$(declare -p "$fork" 2>/dev/null)" == "declare -A"* ]] || die "overlay_cmd: '$fork' — не ассоциативный массив"
+  local tk="${fork}[true]" fk="${fork}[false]" ak="${fork}[answer]"
+  local ok_re="${!tk}" fail_re="${!fk}" ans_re="${!ak}"
+  if [ "$rc" -eq 0 ] && [ -n "$ok_re" ] && [[ "$out" =~ ($ok_re) ]]; then v=0
+  elif [ -n "$fail_re" ] && [[ "$out" =~ ($fail_re) ]]; then v=1
+  elif [ "$rc" -ne 0 ]; then v=1
+  else v=2; fi
+  return "$v"
+}
+input_cmd() { [ "$dbg" -eq 1 ] && cmd "${@:3}"; overlay_cmd "$@"; }
+run_cmd()   { [ "$dbg" -eq 1 ] && cmd "$@"; "$@"; }
+
 for _cli_arg in "$@"; do
 	case "${_cli_arg}" in
-	--awg2)
-		AWG2=1
-		;;
+	--awg2) 	AWG2=1 ;;
 	esac
 done
 
 function isRoot() {
 	if [ "${EUID}" -ne 0 ]; then
-		echo "You need to run this script as root"
-		exit 1
+		die "Запускать от root"
 	fi
 }
 
 function checkVirt() {
-	if [ "$(systemd-detect-virt)" == "openvz" ]; then
-		echo "OpenVZ is not supported"
-		exit 1
-	fi
-
+	[ "$(systemd-detect-virt)" != "openvz" ] 2>/dev/null || die "OpenVZ не поддерживается"
 	if [ "$(systemd-detect-virt)" == "lxc" ]; then
-		echo "LXC is not supported (yet)."
-		echo "WireGuard can technically run in an LXC container,"
-		echo "but the kernel module has to be installed on the host,"
-		echo "the container has to be run with some specific parameters"
-		echo "and only the tools need to be installed in the container."
-		exit 1
+		err "LXC не поддерживается (пока)."
+		err "Технически WireGuard может работать в контейнере LXC,"
+		err "но модуль ядра должен быть установлен на хосте,"
+		err "контейнер должен быть запущен с определенными параметрами"
+		die "и в контейнере должны быть установлены только инструменты."
 	fi
 }
 
@@ -51,74 +151,70 @@ function checkOS() {
 	OS="${ID}"
 	if [[ ${OS} == "debian" || ${OS} == "raspbian" ]]; then
 		if [[ ${VERSION_ID} -lt 11 ]]; then
-			echo "Your version of Debian (${VERSION_ID}) is not supported. Please use Debian 11 Bullseye or later"
-			exit 1
+			die "Ваша версия Debian (${VERSION_ID}) не поддерживается. Пожалуйста, используйте Debian 11 Bullseye или более позднюю версию"
 		fi
-		OS=debian # overwrite if raspbian
+		OS=debian
 	elif [[ ${OS} == "ubuntu" ]]; then
 		RELEASE_YEAR=$(echo "${VERSION_ID}" | cut -d'.' -f1)
 		if [[ ${RELEASE_YEAR} -lt 20 ]]; then
-			echo "Your version of Ubuntu (${VERSION_ID}) is not supported. Please use Ubuntu 20.04 or later"
-			exit 1
+			die "Ваша версия Ubuntu (${VERSION_ID}) не поддерживается. Пожалуйста, используйте Ubuntu 20.04 или более позднюю версию"
 		fi
 	elif [[ ${OS} == "fedora" ]]; then
 		if [[ ${VERSION_ID} -lt 39 ]]; then
-			echo "Your version of Fedora (${VERSION_ID}) is not supported. Please use Fedora 39 or later"
-			exit 1
+			die "Ваша версия Fedora (${VERSION_ID}) не поддерживается. Пожалуйста, используйте Fedora 39 или более позднюю версию"
 		fi
 	elif [[ ${OS} == 'centos' ]] || [[ ${OS} == 'rhel' ]] || [[ ${OS} == 'almalinux' ]] || [[ ${OS} == 'rocky' ]]; then
 		if [[ ${VERSION_ID} == 7* ]] || [[ ${VERSION_ID} == 8* ]]; then
-			echo "Your version of CentOS (${VERSION_ID}) is not supported. Please use CentOS 9 or later"
-			exit 1
+			die "Ваша версия CentOS (${VERSION_ID}) не поддерживается. Пожалуйста, используйте CentOS 9 или более позднюю версию"
 		fi
 	else
-		echo "Looks like you aren't running this installer on a Debian, Ubuntu, Fedora, CentOS, AlmaLinux or Rocky Linux system"
-		exit 1
+		die "Похоже, вы запускаете этот установщик не в системе Debian, Ubuntu, Fedora, CentOS, AlmaLinux или Rocky Linux"
 	fi
 }
 
+#-> Агенту:
+# Здесь нужно ДОБАВИТЬ, что если определена и не пустая переменная
+# CLIENTS_HOME, убедительно сделать mkdir -p "${CLIENTS_HOME}", права на папку 0700
+# и выдать HOME_DIR="${CLIENTS_HOME}". 
+# Далее по скрипту учитываем этот момент.
+#
 function getHomeDirForClient() {
 	local CLIENT_NAME=$1
-
 	if [ -z "${CLIENT_NAME}" ]; then
-		echo "Error: getHomeDirForClient() requires a client name as argument"
-		exit 1
+		die "getHomeDirForClient() требует имя клиента в качестве аргумента"
 	fi
-
-	# Home directory of the user, where the client configuration will be written
+	# Домашний каталог пользователя, в который будет записана конфигурация клиента
 	if [ -e "/home/${CLIENT_NAME}" ]; then
-		# if $1 is a user name
+		# Если $1 это user name
 		HOME_DIR="/home/${CLIENT_NAME}"
 	elif [ "${SUDO_USER}" ]; then
-		# if not, use SUDO_USER
+		# Если нет, использую SUDO_USER
 		if [ "${SUDO_USER}" == "root" ]; then
-			# If running sudo as root
+			# Если запущено sudo как root
 			HOME_DIR="/root"
 		else
 			HOME_DIR="/home/${SUDO_USER}"
 		fi
 	else
-		# if not SUDO_USER, use /root
+		# Если не SUDO_USER, использую /root
 		HOME_DIR="/root"
 	fi
-
 	echo "$HOME_DIR"
 }
 
-function initialCheck() {
-	isRoot
-	checkVirt
-	checkOS
-}
+function initialCheck() { isRoot; checkVirt; checkOS; }
 
+#-> Агенту:
+# Ниже конструкции с until и read возможно заменить нашими функциями ask?
+#
 function readJminAndJmax() {
 	SERVER_AWG_JMIN=0
 	SERVER_AWG_JMAX=0
 	until [[ ${SERVER_AWG_JMIN} =~ ^[0-9]+$ ]] && (( ${SERVER_AWG_JMIN} >= 1 )) && (( ${SERVER_AWG_JMIN} <= 1280 )); do
-		read -rp "Server AmneziaWG Jmin [1-1280]: " -e -i 50 SERVER_AWG_JMIN
+		read -rp "Серверный AmneziaWG Jmin [1-1280]: " -e -i 50 SERVER_AWG_JMIN
 	done
 	until [[ ${SERVER_AWG_JMAX} =~ ^[0-9]+$ ]] && (( ${SERVER_AWG_JMAX} >= 1 )) && (( ${SERVER_AWG_JMAX} <= 1280 )); do
-		read -rp "Server AmneziaWG Jmax [1-1280]: " -e -i 1000 SERVER_AWG_JMAX
+		read -rp "Серверный AmneziaWG Jmax [1-1280]: " -e -i 1000 SERVER_AWG_JMAX
 	done
 }
 
@@ -131,10 +227,10 @@ function readS1AndS2() {
 	SERVER_AWG_S1=0
 	SERVER_AWG_S2=0
 	until [[ ${SERVER_AWG_S1} =~ ^[0-9]+$ ]] && (( ${SERVER_AWG_S1} >= 15 )) && (( ${SERVER_AWG_S1} <= 150 )); do
-		read -rp "Server AmneziaWG S1 [15-150]: " -e -i ${RANDOM_AWG_S1} SERVER_AWG_S1
+		read -rp "Серверный AmneziaWG S1 [15-150]: " -e -i ${RANDOM_AWG_S1} SERVER_AWG_S1
 	done
 	until [[ ${SERVER_AWG_S2} =~ ^[0-9]+$ ]] && (( ${SERVER_AWG_S2} >= 15 )) && (( ${SERVER_AWG_S2} <= 150 )); do
-		read -rp "Server AmneziaWG S2 [15-150]: " -e -i ${RANDOM_AWG_S2} SERVER_AWG_S2
+		read -rp "Серверный AmneziaWG S2 [15-150]: " -e -i ${RANDOM_AWG_S2} SERVER_AWG_S2
 	done
 }
 
@@ -151,16 +247,16 @@ function readH1AndH2AndH3AndH4() {
 	SERVER_AWG_H3=0
 	SERVER_AWG_H4=0
 	until [[ ${SERVER_AWG_H1} =~ ^[0-9]+$ ]] && (( ${SERVER_AWG_H1} >= 5 )) && (( ${SERVER_AWG_H1} <= 2147483647 )); do
-		read -rp "Server AmneziaWG H1 [5-2147483647]: " -e -i ${RANDOM_AWG_H1} SERVER_AWG_H1
+		read -rp "Серверный AmneziaWG H1 [5-2147483647]: " -e -i ${RANDOM_AWG_H1} SERVER_AWG_H1
 	done
 	until [[ ${SERVER_AWG_H2} =~ ^[0-9]+$ ]] && (( ${SERVER_AWG_H2} >= 5 )) && (( ${SERVER_AWG_H2} <= 2147483647 )); do
-		read -rp "Server AmneziaWG H2 [5-2147483647]: " -e -i ${RANDOM_AWG_H2} SERVER_AWG_H2
+		read -rp "Серверный AmneziaWG H2 [5-2147483647]: " -e -i ${RANDOM_AWG_H2} SERVER_AWG_H2
 	done
 	until [[ ${SERVER_AWG_H3} =~ ^[0-9]+$ ]] && (( ${SERVER_AWG_H3} >= 5 )) && (( ${SERVER_AWG_H3} <= 2147483647 )); do
-		read -rp "Server AmneziaWG H3 [5-2147483647]: " -e -i ${RANDOM_AWG_H3} SERVER_AWG_H3
+		read -rp "Серверный AmneziaWG H3 [5-2147483647]: " -e -i ${RANDOM_AWG_H3} SERVER_AWG_H3
 	done
 	until [[ ${SERVER_AWG_H4} =~ ^[0-9]+$ ]] && (( ${SERVER_AWG_H4} >= 5 )) && (( ${SERVER_AWG_H4} <= 2147483647 )); do
-		read -rp "Server AmneziaWG H4 [5-2147483647]: " -e -i ${RANDOM_AWG_H4} SERVER_AWG_H4
+		read -rp "Серверный AmneziaWG H4 [5-2147483647]: " -e -i ${RANDOM_AWG_H4} SERVER_AWG_H4
 	done
 }
 
@@ -175,15 +271,15 @@ function readS3AndS4() {
 	SERVER_AWG_S3=0
 	SERVER_AWG_S4=0
 	until [[ ${SERVER_AWG_S3} =~ ^[0-9]+$ ]] && (( ${SERVER_AWG_S3} >= 15 )) && (( ${SERVER_AWG_S3} <= 150 )); do
-		read -rp "Server AmneziaWG S3 [15-150]: " -e -i ${RANDOM_AWG_S3} SERVER_AWG_S3
+		read -rp "Серверный AmneziaWG S3 [15-150]: " -e -i ${RANDOM_AWG_S3} SERVER_AWG_S3
 	done
 	until [[ ${SERVER_AWG_S4} =~ ^[0-9]+$ ]] && (( ${SERVER_AWG_S4} >= 15 )) && (( ${SERVER_AWG_S4} <= 150 )); do
-		read -rp "Server AmneziaWG S4 [15-150]: " -e -i ${RANDOM_AWG_S4} SERVER_AWG_S4
+		read -rp "Серверный AmneziaWG S4 [15-150]: " -e -i ${RANDOM_AWG_S4} SERVER_AWG_S4
 	done
 }
 
-# Read a single header value expressed either as "lo-hi" or as a plain number.
-# The validated result is stored into the variable named by the 3rd argument.
+# Считывает одно значение заголовка, представленное либо в формате «lo-hi», либо в виде обычного числа. 
+# Проверенный результат сохраняется в переменной, имя которой указано в третьем аргументе.
 function readHRange() {
 	local _prompt=$1
 	local _default=$2
@@ -198,11 +294,11 @@ function readHRange() {
 			printf -v "${_varname}" '%s' "${_value}"
 			return 0
 		fi
-		echo "AmneziaWG require a header as lo-hi (lo <= hi) or a single number"
+		answer_box "AmneziaWG требуется заголовок в формате lo-hi (lo <= hi) или одно число"
 	done
 }
 
-# Four default, non-overlapping header ranges within the 5..2147483647 space.
+# Четыре непересекающихся диапазона заголовков по умолчанию в диапазоне 5..2147483647.
 function generateH1AndH2AndH3AndH4Ranges() {
 	RANDOM_AWG_H1="1000000-1999999"
 	RANDOM_AWG_H2="2000000-2999999"
@@ -210,7 +306,7 @@ function generateH1AndH2AndH3AndH4Ranges() {
 	RANDOM_AWG_H4="4000000-4999999"
 }
 
-# Expand "lo-hi" or "value" into the globals H_LO and H_HI.
+# Разделите "lo-hi" или "value" на глобальные переменные H_LO и H_HI.
 function headerBounds() {
 	local _h=$1
 	if [[ ${_h} =~ ^([0-9]+)-([0-9]+)$ ]]; then
@@ -222,7 +318,7 @@ function headerBounds() {
 	fi
 }
 
-# Return success (0) when any two of the four header ranges overlap.
+# Возвращает значение success (0), если любые два из четырех диапазонов заголовков пересекаются.
 function headersOverlap() {
 	local -a lo hi
 	local i j
@@ -245,36 +341,36 @@ function headersOverlap() {
 }
 
 function readH1AndH2AndH3AndH4Ranges() {
-	readHRange "Server AmneziaWG H1 range [lo-hi]" "${RANDOM_AWG_H1}" SERVER_AWG_H1
-	readHRange "Server AmneziaWG H2 range [lo-hi]" "${RANDOM_AWG_H2}" SERVER_AWG_H2
-	readHRange "Server AmneziaWG H3 range [lo-hi]" "${RANDOM_AWG_H3}" SERVER_AWG_H3
-	readHRange "Server AmneziaWG H4 range [lo-hi]" "${RANDOM_AWG_H4}" SERVER_AWG_H4
+	readHRange "Серверный AmneziaWG H1 диапазон [lo-hi]" "${RANDOM_AWG_H1}" SERVER_AWG_H1
+	readHRange "Серверный AmneziaWG H2 диапазон [lo-hi]" "${RANDOM_AWG_H2}" SERVER_AWG_H2
+	readHRange "Серверный AmneziaWG H3 диапазон [lo-hi]" "${RANDOM_AWG_H3}" SERVER_AWG_H3
+	readHRange "Серверный AmneziaWG H4 диапазон [lo-hi]" "${RANDOM_AWG_H4}" SERVER_AWG_H4
 	while headersOverlap; do
-		echo "AmneziaWG require H1, H2, H3 and H4 ranges to not overlap"
-		readHRange "Server AmneziaWG H1 range [lo-hi]" "${SERVER_AWG_H1}" SERVER_AWG_H1
-		readHRange "Server AmneziaWG H2 range [lo-hi]" "${SERVER_AWG_H2}" SERVER_AWG_H2
-		readHRange "Server AmneziaWG H3 range [lo-hi]" "${SERVER_AWG_H3}" SERVER_AWG_H3
-		readHRange "Server AmneziaWG H4 range [lo-hi]" "${SERVER_AWG_H4}" SERVER_AWG_H4
+		hdr "Для AmneziaWG диапазоны H1, H2, H3 и H4 не должны пересекаться"
+		readHRange "Серверный AmneziaWG H1 диапазон [lo-hi]" "${SERVER_AWG_H1}" SERVER_AWG_H1
+		readHRange "Серверный AmneziaWG H2 диапазон [lo-hi]" "${SERVER_AWG_H2}" SERVER_AWG_H2
+		readHRange "Серверный AmneziaWG H3 диапазон [lo-hi]" "${SERVER_AWG_H3}" SERVER_AWG_H3
+		readHRange "Серверный AmneziaWG H4 диапазон [lo-hi]" "${SERVER_AWG_H4}" SERVER_AWG_H4
 	done
 }
 
+# ПРИМЕЧАНИЕ: сам ключ HeaderProtectionKey генерируется позже в
+# installAmneziaWG, потому что инструмент "awg" еще не установлен на момент
+# выполнения этих вопросов (если сгенерировать его сейчас, ключ будет пустым).
 function readHeaderProtection() {
 	SERVER_AWG_HEADER_PROTECTION="n"
 	SERVER_AWG_HEADER_PROTECTION_KEY=""
 	local _answer
-	read -rp "Server AmneziaWG enable Header Protection? [y/n]: " -e -i y _answer
+	read -rp "Включить Header Protection на сервере AmneziaWG? [y/n]: " -e -i y _answer
 	if [[ ${_answer,,} == "y" ]]; then
 		SERVER_AWG_HEADER_PROTECTION="y"
 	fi
-	# NOTE: the HeaderProtectionKey itself is generated later in
-	# installAmneziaWG, because the "awg" tool is not installed yet while
-	# these questions run (generating it here would produce an empty key).
 }
 
 function readRandomTrailers() {
 	SERVER_AWG_RANDOM_TRAILERS="false"
 	local _answer
-	read -rp "Server AmneziaWG enable RandomTrailers? [y/n]: " -e -i y _answer
+	read -rp "Включить RandomTrailers на сервере AmneziaWG? [y/n]: " -e -i y _answer
 	if [[ ${_answer,,} == "y" ]]; then
 		SERVER_AWG_RANDOM_TRAILERS="true"
 	fi
@@ -283,7 +379,7 @@ function readRandomTrailers() {
 function readDisableCookies() {
 	SERVER_AWG_DISABLE_COOKIES="false"
 	local _answer
-	read -rp "Server AmneziaWG disable handshake Cookies? [y/n]: " -e -i n _answer
+	read -rp "Выключить handshake Cookies на сервере AmneziaWG? [y/n]: " -e -i n _answer
 	if [[ ${_answer,,} == "y" ]]; then
 		SERVER_AWG_DISABLE_COOKIES="true"
 	fi
@@ -293,7 +389,7 @@ function readContentPaddingAddition() {
 	SERVER_AWG_CONTENT_PADDING=""
 	local _value
 	while true; do
-		read -rp "Server AmneziaWG ContentPaddingAddition range [a-b, empty to disable]: " -e -i "" _value
+		read -rp "Диапазон ContentPaddingAddition на сервере AmneziaWG [a-b, выключено если пусто]: " -e -i "" _value
 		if [[ -z ${_value} ]]; then
 			SERVER_AWG_CONTENT_PADDING=""
 			return 0
@@ -302,65 +398,63 @@ function readContentPaddingAddition() {
 			SERVER_AWG_CONTENT_PADDING="${BASH_REMATCH[1]}-${BASH_REMATCH[2]}"
 			return 0
 		fi
-		echo "AmneziaWG require ContentPaddingAddition as a-b (a <= b) or empty to disable"
+		answer_box "AmneziaWG требует ContentPaddingAddition вида a-b (a <= b) или пусто, чтобы выключить"
 	done
 }
 
 # --- end AmneziaWG 3.1 helpers ---------------------------------------------
 
 function installQuestions() {
-	echo "AmneziaWG server installer (https://github.com/varckin/amneziawg-install)"
-	echo ""
-	echo "I need to ask you a few questions before starting the setup."
-	echo "You can keep the default options and just press enter if you are ok with them."
-	echo ""
+	hdr "Установщик сервера AmneziaWG"
+    answer_box "Прежде чем приступить к настройке, мне нужно задать вам несколько вопросов."
+	answer_box "Вы можете оставить настройки по умолчанию и просто нажать Enter, если вас все устраивает.\n"
 
-	# Detect public IPv4 or IPv6 address and pre-fill for the user
+	# Определение внешнего IPv4 или IPv6 адреса и его предварительное заполнение для пользователя
 	SERVER_PUB_IP=$(ip -4 addr | sed -ne 's|^.* inet \([^/]*\)/.* scope global.*$|\1|p' | awk '{print $1}' | head -1)
 	if [[ -z ${SERVER_PUB_IP} ]]; then
-		# Detect public IPv6 address
+		# Определить внешний IPv6-адрес
 		SERVER_PUB_IP=$(ip -6 addr | sed -ne 's|^.* inet6 \([^/]*\)/.* scope global.*$|\1|p' | head -1)
 	fi
-	read -rp "Public IPv4 or IPv6 address or domain: " -e -i "${SERVER_PUB_IP}" SERVER_PUB_IP
+	read -rp "Внешний IPv4 или IPv6 адрес или домен: " -e -i "${SERVER_PUB_IP}" SERVER_PUB_IP
 
-	# Detect public interface and pre-fill for the user
+	# Определить внешний интерфейс и выполнить предварительное заполнение для пользователя
 	SERVER_NIC="$(ip -4 route ls | grep default | grep -Po '(?<=dev )(\S+)' | head -1)"
 	until [[ ${SERVER_PUB_NIC} =~ ^[a-zA-Z0-9_]+$ ]]; do
-		read -rp "Public interface: " -e -i "${SERVER_NIC}" SERVER_PUB_NIC
+		read -rp "Внешний интерфейс: " -e -i "${SERVER_NIC}" SERVER_PUB_NIC
 	done
 
 	until [[ ${SERVER_AWG_NIC} =~ ^[a-zA-Z0-9_]+$ && ${#SERVER_AWG_NIC} -lt 16 ]]; do
-		read -rp "AmneziaWG interface name: " -e -i awg0 SERVER_AWG_NIC
+		read -rp "Имя интерфейса AmneziaWG: " -e -i awg0 SERVER_AWG_NIC
 	done
 
 	until [[ ${SERVER_AWG_IPV4} =~ ^([0-9]{1,3}\.){3} ]]; do
-		read -rp "Server AmneziaWG IPv4: " -e -i 10.66.66.1 SERVER_AWG_IPV4
+		read -rp "AmneziaWG IPv4 сервера: " -e -i 10.66.66.1 SERVER_AWG_IPV4
 	done
 
 	until [[ ${SERVER_AWG_IPV6} =~ ^([a-f0-9]{1,4}:){3,4}: ]]; do
-		read -rp "Server AmneziaWG IPv6: " -e -i fd42:42:42::1 SERVER_AWG_IPV6
+		read -rp "AmneziaWG IPv6 сервера: " -e -i fd42:42:42::1 SERVER_AWG_IPV6
 	done
 
-	# Generate random number within private ports range
+	# Сгенерировать случайное число в диапазоне частных портов
 	RANDOM_PORT=$(shuf -i49152-65535 -n1)
 	until [[ ${SERVER_PORT} =~ ^[0-9]+$ ]] && [ "${SERVER_PORT}" -ge 1 ] && [ "${SERVER_PORT}" -le 65535 ]; do
-		read -rp "Server AmneziaWG port [1-65535]: " -e -i "${RANDOM_PORT}" SERVER_PORT
+		read -rp "AmneziaWG порт сервера [1-65535]: " -e -i "${RANDOM_PORT}" SERVER_PORT
 	done
 
-	# Adguard DNS by default
+	# Adguard DNS по умолчанию
 	until [[ ${CLIENT_DNS_1} =~ ^((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$ ]]; do
-		read -rp "First DNS resolver to use for the clients: " -e -i 1.1.1.1 CLIENT_DNS_1
+		read -rp "Первый DNS resolver для клиентов: " -e -i 1.1.1.1 CLIENT_DNS_1
 	done
 	until [[ ${CLIENT_DNS_2} =~ ^((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$ ]]; do
-		read -rp "Second DNS resolver to use for the clients (optional): " -e -i 1.0.0.1 CLIENT_DNS_2
+		read -rp "Второй DNS resolver для клиентов (опционально): " -e -i 1.0.0.1 CLIENT_DNS_2
 		if [[ ${CLIENT_DNS_2} == "" ]]; then
 			CLIENT_DNS_2="${CLIENT_DNS_1}"
 		fi
 	done
 
 	until [[ ${ALLOWED_IPS} =~ ^.+$ ]]; do
-		echo -e "\nAmneziaWG uses a parameter called AllowedIPs to determine what is routed over the VPN."
-		read -rp "Allowed IPs list for generated clients (leave default to route everything): " -e -i '0.0.0.0/0,::/0' ALLOWED_IPS
+		log "\nAmneziaWG использует параметр AllowedIPs для определения того, какие данные маршрутизируются через VPN."
+		read -rp "Allowed IPs list для сгенерированных клиентов (оставьте значение по умолчанию для маршрутизации всех адресов): " -e -i '0.0.0.0/0,::/0' ALLOWED_IPS
 		if [[ ${ALLOWED_IPS} == "" ]]; then
 			ALLOWED_IPS="0.0.0.0/0,::/0"
 		fi
@@ -390,17 +484,17 @@ function installQuestions() {
 		readS1AndS2
 	done
 
-	# H1 && H2 && H3 && H4 (and the extra AWG 3.1 parameters)
+	# H1 && H2 && H3 && H4 (и дополнительные параметры AWG 3.1)
 	if [[ ${AWG_VERSION} -eq 3 ]]; then
-		# AWG 3.1: headers are ranges and must not overlap each other
+		# AWG 3.1: заголовки представляют собой диапазоны и не должны пересекаться
 		generateH1AndH2AndH3AndH4Ranges
 		readH1AndH2AndH3AndH4Ranges
 
-		# S3 && S4 (cookie / transport message padding)
+		# S3 && S4 (cookie / заполнение транспортных сообщений)
 		generateS3AndS4
 		readS3AndS4
 
-		# Header Protection (needs S1-S4 >= 12, guaranteed by the S prompts)
+		# Header Protection (требуется S1-S4 >= 12, гарантировано подсказками S)
 		readHeaderProtection
 
 		# RandomTrailers / DisableCookies / ContentPaddingAddition
@@ -414,84 +508,38 @@ function installQuestions() {
 		done
 		readH1AndH2AndH3AndH4
 		while (( ${SERVER_AWG_H1} == ${SERVER_AWG_H2} )) || (( ${SERVER_AWG_H1} == ${SERVER_AWG_H3} )) || (( ${SERVER_AWG_H1} == ${SERVER_AWG_H4} )) || (( ${SERVER_AWG_H2} == ${SERVER_AWG_H3} )) || (( ${SERVER_AWG_H2} == ${SERVER_AWG_H4} )) || (( ${SERVER_AWG_H3} == ${SERVER_AWG_H4} )); do
-			echo "AmneziaWG require H1 and H2 and H3 and H4 be different"
+			log "AmneziaWG требует, чтобы H1, H2, H3 и H4 были разными"
 			readH1AndH2AndH3AndH4
 		done
 	fi
 
 	echo ""
-	echo "Okay, that was all I needed. We are ready to setup your AmneziaWG server now."
-	echo "You will be able to generate a client at the end of the installation."
+	log "Хорошо, это все, что мне было нужно. Теперь мы готовы настроить ваш сервер AmneziaWG."
+    log "По завершении установки вы сможете создать клиент."
 	read -n1 -r -p "Press any key to continue..."
 }
 
-# On RHEL / AlmaLinux / Rocky the "dnf copr enable tigro/amneziawg" repo file is created with an
-# incorrect baseurl that points to the EPEL build path (".../tigro/amneziawg/epel-$releasever-$basearch/").
-# The packages for these systems actually live under the "rhel" path, so only the "epel" segment is
-# rewritten to "rhel" (the release version and $basearch stay unchanged). CentOS Stream resolves to
-# the correct repository on its own and is intentionally left untouched.
-function fixCoprRepoForRhel() {
-	local repo_file
-	repo_file=$(grep -rlE '^baseurl=.*tigro/amneziawg/epel' /etc/yum.repos.d/ 2>/dev/null | grep '\.repo$')
-	[[ -z ${repo_file} ]] && return 0
-	sed -i 's#amneziawg/epel#amneziawg/rhel#g' ${repo_file}
-	echo "Corrected tigro/amneziawg copr baseurl (epel -> rhel) in: ${repo_file}"
-}
+# Дальше была установка модуля ядра. Вынесена в отдельный скрипт.
 
-function installAmneziaWG() {
-	# Run setup questions first
-	installQuestions
+##################################################################################################################
+#-> Агенту: Думаю, что на этоим всё пока с инсталлятором, есть два пути для модуля. Ниже уже конфиг, это отдельно.
+# Поэтому всё из шапки, что не нужно выше, переноси под этот комментарий, функции/общие динамические и статические
+# переменные тоже, я их разделю и ниже будет уже скрипт по установке awg-quick управляемого сервера.
+# Даже ещё не уверен каким путём пойти, ведь я решил адаптировать awg-toolza, значит инсталлятор нужен там.
+# Так что не переноси ничего, то что ниже, я потом отрежу. Единственное что, функция выше, не закрыта.
+# Поэтому проверь, чего возможно не хватает для корректного завершения работы скрипта.
+# Оптимизации у нас есть в отдельном скрипте, но их запускать рано, пока нет awg интерфейсов.
+# Поэтому игнорируй оптимизации и всякие sysctl форвардинги. Единственное что, kmod должен попасть в автозагрузку.
+##################################################################################################################
 
-	# Install AmneziaWG tools and module
-	if [[ ${OS} == 'ubuntu' ]]; then
-		if [[ -e /etc/apt/sources.list.d/ubuntu.sources ]]; then
-			if ! grep -q "deb-src" /etc/apt/sources.list.d/ubuntu.sources; then
-				cp /etc/apt/sources.list.d/ubuntu.sources /etc/apt/sources.list.d/amneziawg.sources
-				sed -i 's/deb/deb-src/' /etc/apt/sources.list.d/amneziawg.sources
-			fi
-		else
-			if ! grep -q "^deb-src" /etc/apt/sources.list; then
-				cp /etc/apt/sources.list /etc/apt/sources.list.d/amneziawg.sources.list
-				sed -i 's/^deb/deb-src/' /etc/apt/sources.list.d/amneziawg.sources.list
-			fi
-		fi
-		apt install -y software-properties-common
-		add-apt-repository -y ppa:amnezia/ppa
-		apt install -y amneziawg amneziawg-tools qrencode
-	elif [[ ${OS} == 'debian' ]]; then
-		if ! grep -q "^deb-src" /etc/apt/sources.list; then
-			cp /etc/apt/sources.list /etc/apt/sources.list.d/amneziawg.sources.list
-			sed -i 's/^deb/deb-src/' /etc/apt/sources.list.d/amneziawg.sources.list
-		fi
-		apt-key adv --keyserver keyserver.ubuntu.com --recv-keys 57290828
-		echo "deb https://ppa.launchpadcontent.net/amnezia/ppa/ubuntu focal main" >>/etc/apt/sources.list.d/amneziawg.sources.list
-		echo "deb-src https://ppa.launchpadcontent.net/amnezia/ppa/ubuntu focal main" >>/etc/apt/sources.list.d/amneziawg.sources.list
-		apt update
-		apt install -y amneziawg amneziawg-tools qrencode iptables
-	elif [[ ${OS} == 'fedora' ]]; then
-		dnf config-manager --set-enabled crb
-		dnf install -y epel-release
-		dnf copr enable -y tigro/amneziawg
-		dnf install -y amneziawg-kmod amneziawg-tools qrencode iptables
-	elif [[ ${OS} == 'centos' ]] || [[ ${OS} == 'rhel' ]] || [[ ${OS} == 'almalinux' ]] || [[ ${OS} == 'rocky' ]]; then
-		dnf config-manager --set-enabled crb
-		dnf install -y epel-release
-		dnf copr enable -y tigro/amneziawg
-		# RHEL/AlmaLinux/Rocky get an incorrect "epel" baseurl from copr - rewrite it to "rhel".
-		# CentOS Stream already resolves to the correct repository, so it is left untouched.
-		if [[ ${OS} != 'centos' ]]; then
-			fixCoprRepoForRhel
-		fi
-		dnf install -y kmod-amneziawg amneziawg-tools qrencode iptables
-	fi
 
 	SERVER_AWG_CONF="${AMNEZIAWG_DIR}/${SERVER_AWG_NIC}.conf"
 
 	SERVER_PRIV_KEY=$(awg genkey)
 	SERVER_PUB_KEY=$(echo "${SERVER_PRIV_KEY}" | awg pubkey)
 
-	# The AWG 3.1 HeaderProtectionKey needs the (now installed) awg tool, so
-	# it is generated here instead of during installQuestions.
+	# Для AWG 3.1 HeaderProtectionKey требуется (уже установленный) инструмент awg, поэтому
+	# он генерируется здесь, а не во время установки.
 	if [[ ${AWG_VERSION} -eq 3 && ${SERVER_AWG_HEADER_PROTECTION} == "y" ]]; then
 		SERVER_AWG_HEADER_PROTECTION_KEY=$(awg genkey)
 	fi
@@ -529,7 +577,7 @@ SERVER_AWG_DISABLE_COOKIES=${SERVER_AWG_DISABLE_COOKIES}
 SERVER_AWG_CONTENT_PADDING=${SERVER_AWG_CONTENT_PADDING}" >>"${AMNEZIAWG_DIR}/params"
 	fi
 
-	# Add server interface
+	# Добавляем серверный интерфейс
 	echo "[Interface]
 Address = ${SERVER_AWG_IPV4}/24,${SERVER_AWG_IPV6}/64
 ListenPort = ${SERVER_PORT}
@@ -566,8 +614,10 @@ H4 = ${SERVER_AWG_H4}" >"${SERVER_AWG_CONF}"
 	if pgrep firewalld; then
 		FIREWALLD_IPV4_ADDRESS=$(echo "${SERVER_AWG_IPV4}" | cut -d"." -f1-3)".0"
 		FIREWALLD_IPV6_ADDRESS=$(echo "${SERVER_AWG_IPV6}" | sed 's/:[^:]*$/:0/')
-		echo "PostUp = firewall-cmd --add-port ${SERVER_PORT}/udp && firewall-cmd --add-rich-rule='rule family=ipv4 source address=${FIREWALLD_IPV4_ADDRESS}/24 masquerade' && firewall-cmd --add-rich-rule='rule family=ipv6 source address=${FIREWALLD_IPV6_ADDRESS}/24 masquerade'
-PostDown = firewall-cmd --remove-port ${SERVER_PORT}/udp && firewall-cmd --remove-rich-rule='rule family=ipv4 source address=${FIREWALLD_IPV4_ADDRESS}/24 masquerade' && firewall-cmd --remove-rich-rule='rule family=ipv6 source address=${FIREWALLD_IPV6_ADDRESS}/24 masquerade'" >>"${SERVER_AWG_CONF}"
+#		echo "PostUp = firewall-cmd --add-port ${SERVER_PORT}/udp && firewall-cmd --add-rich-rule='rule family=ipv4 source address=${FIREWALLD_IPV4_ADDRESS}/24 masquerade' && firewall-cmd --add-rich-rule='rule family=ipv6 source address=${FIREWALLD_IPV6_ADDRESS}/24 masquerade'
+#PostDown = firewall-cmd --remove-port ${SERVER_PORT}/udp && firewall-cmd --remove-rich-rule='rule family=ipv4 source address=${FIREWALLD_IPV4_ADDRESS}/24 masquerade' && firewall-cmd --remove-rich-rule='rule family=ipv6 source address=${FIREWALLD_IPV6_ADDRESS}/24 masquerade'" >>"${SERVER_AWG_CONF}"
+        echo "PostUp = ${SCRIPTS_DIR}/action.sh up 
+PostDown = ${SCRIPTS_DIR}/action.sh down " >>"${SERVER_AWG_CONF}"
 	else
 		echo "PostUp = iptables -I INPUT -p udp --dport ${SERVER_PORT} -j ACCEPT
 PostUp = iptables -I FORWARD -i ${SERVER_PUB_NIC} -o ${SERVER_AWG_NIC} -j ACCEPT

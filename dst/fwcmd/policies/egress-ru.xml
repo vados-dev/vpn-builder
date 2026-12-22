@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<policy target="CONTINUE">
+  <short>Egress RU guard</short>
+  <rule priority="-32000" family="ipv4">
+    <destination ipset="wl_v4"/>
+    <accept/>
+  </rule>
+  <rule priority="-32000" family="ipv6">
+    <destination ipset="wl_v6"/>
+    <accept/>
+  </rule>
+  <rule priority="-31000" family="ipv4">
+    <destination ipset="ru_v4"/>
+    <log prefix="EGRESS-RU4: " level="info"/>
+    <drop/>
+  </rule>
+  <rule priority="-31000" family="ipv6">
+    <destination ipset="ru_v6"/>
+    <log prefix="EGRESS-RU6: " level="info"/>
+    <drop/>
+  </rule>
+  <ingress-zone name="HOST"/>
+  <egress-zone name="ANY"/>
+</policy>

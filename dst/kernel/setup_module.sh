@@ -44,7 +44,7 @@ else
   die()  { printf ' [CRITICAL] [%s] - %s!\n' "$PROGRAM" "$*" >&2; exit 1; }
 fi
 
-LOCAL_BUILD=0; DEPS_ONLY=0; ASSUME_YES=0; QUIET=0; FORCE_PREBUILT=0; REMOVE=0
+LOCAL_BUILD=0; DEPS_ONLY=0; AUTO=0; QUIET=0; FORCE_PREBUILT=0; REMOVE=0
 
 KERNEL=""
 MODULE_NAME="amneziawg"
@@ -61,7 +61,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     -l) LOCAL_BUILD=1 ;;
     -d) DEPS_ONLY=1 ;;
-    -y) ASSUME_YES=1 ;;
+    -y) AUTO=1 ;;
     -s) QUIET=1 ;;
     -k)
       [ $# -ge 2 ] || { err "флаг -k требует значение"; usage; exit 2; }
@@ -153,7 +153,7 @@ fi
 log "Целевое ядро: $KERNEL"
 
 confirm() {
-  [ "$ASSUME_YES" = "1" ] && return 0
+  [ "$AUTO" = "1" ] && return 0
   [ -t 0 ] || die "Нет интерактивного терминала — используйте -y"
   read -r -p "$1 [y/N] " a; [ "$a" = "y" ] || die "Отменено пользователем"
 }
@@ -303,7 +303,7 @@ check_module() {
 main() {
   detect_os
   if [ "$REMOVE" = "1" ]; then
-    if [ "$ASSUME_YES" != "1" ]; then
+    if [ "$AUTO" != "1" ]; then
       confirm "Удалить модуль $MODULE_NAME (DKMS) и запись автозагрузки $amf?"
     fi
     # Выгрузить, если загружен (интерфейсы awg* — на совести админа).
@@ -325,7 +325,7 @@ main() {
     exit 0
   fi
 
-  if [ "$ASSUME_YES" != "1" ]; then
+  if [ "$AUTO" != "1" ]; then
     confirm "Установить зависимости и модуль $MODULE_NAME для ядра $KERNEL?"
   fi
 

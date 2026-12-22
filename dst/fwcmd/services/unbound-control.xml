@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<service>
+  <port port="5353" protocol="udp"/>
+  <port port="5354" protocol="udp"/>
+</service>

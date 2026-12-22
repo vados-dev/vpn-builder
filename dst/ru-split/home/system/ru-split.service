@@ -1,0 +1,12 @@
+[Unit]
+Description=RU split routing (policy routing, no packet filters)
+After=network-online.target awg-quick@awg31.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ru-split.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

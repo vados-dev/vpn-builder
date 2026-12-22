@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<direct>
+  <rule ipv="ipv4" table="raw" chain="PREROUTING" priority="0">-i lo -j ACCEPT</rule>
+  <rule ipv="ipv4" table="raw" chain="PREROUTING" priority="0">-s 127.0.0.0/8 -j ACCEPT</rule>
+  <rule ipv="ipv4" table="raw" chain="PREROUTING" priority="1">-p tcp --tcp-flags FIN,SYN,RST,PSH,ACK,URG NONE -j DROP</rule>
+  <rule ipv="ipv4" table="raw" chain="PREROUTING" priority="1">-p tcp --tcp-flags FIN,SYN,RST,PSH,ACK,URG FIN,SYN,RST,PSH,ACK,URG -j DROP</rule>
+  <rule ipv="ipv4" table="raw" chain="PREROUTING" priority="1">-p tcp --tcp-flags FIN,SYN FIN,SYN -j DROP</rule>
+  <rule ipv="ipv4" table="raw" chain="PREROUTING" priority="1">-p tcp --tcp-flags SYN,RST SYN,RST -j DROP</rule>
+</direct>

@@ -1,0 +1,12 @@
+
+### функции проверок:
+#####################
+fw_check_xml() { ! command -v grep "error" | /etc/firewalld/tools/check.sh >&2 || return 1; }
+
+list-all() {
+  fwcmd --list-rich-rules
+  fwcmd --get-active-zones
+  fwcmd --get-default-zone
+  fwcmd --get-zones
+  return=$?
+}

@@ -1,0 +1,12 @@
+# This file is part of the fail2ban-firewalld package to configure the use of
+# the firewalld actions as the default actions.  You can remove this package
+# (along with the empty fail2ban meta-package) if you do not use firewalld
+[DEFAULT]
+maxretry = 4
+findtime = 480
+bantime = 720
+backend = systemd
+action = firewallcmd-ipset
+banaction = firewallcmd-rich-rules
+banaction_allports = firewallcmd-rich-rules
+ignoreip = 127.0.0.1/8 146.120.64.211/29

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<service>
+  <port port="8880" protocol="tcp"/>
+  <port port="8881" protocol="tcp"/>
+  <port port="8008" protocol="tcp"/>
+  <port port="8001" protocol="tcp"/>
+  <port port="88" protocol="tcp"/>
+  <port port="8888" protocol="tcp"/>
+  <port port="2053" protocol="tcp"/>
+</service>

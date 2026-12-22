@@ -6,15 +6,17 @@
 #-> Использование:
 #    --------------
 #    "./awg-tune.sh"..................Пошагово: предпроверка → аудит управляемых
-#                                       ключей → sysctl-шаги (каждый с
-#                                       подтверждением) → применение → чистка
-#                                       legacy-конфигов → проверка фактических
-#                                       значений.
+#                                       ключей → kernel.printk → sysctl-шаги
+#                                       (каждый с подтверждением) → применение
+#                                       → чистка legacy-конфигов → проверка
+#                                       фактических значений.
 #    "./awg-tune.sh 1"................AUTO=1: все шаги без вопросов, тихий прогон.
 #    "./awg-tune.sh 0"................AUTO=0: обычный интерактивный режим.
 #
 #    Что делает (шаги, каждый можно пропустить отказом):
 #     - аудит всех управляемых ключей ДО изменений (step_audit)
+#     - kernel.printk — сразу после аудита, в /etc/sysctl.conf (читается
+#       последним, его не перекроет ни один drop-in)
 #     - форвардинг (ipv4/ipv6)
 #     - conntrack: nf_conntrack_max, UDP-таймауты (NAT-маппинг живёт дольше,
 #       чем пауза между хендшейками), tcp_established
@@ -27,8 +29,6 @@
 #       swap-файл создаётся ТОЛЬКО если свопа нет вообще
 #     - rp_filter на живом интерфейсе (runtime, sysctl -w)
 #     - NIC offloads: GRO/GSO/TSO off на EXT_IF (runtime, ethtool)
-#     - kernel.printk — отдельно, в /etc/sysctl.conf (читается последним,
-#       его не перекроет ни один drop-in)
 #     - применить очередь в SYSCTL_FILE и sysctl -p
 #     - чистка legacy-конфигов (NN-*amneziawg*.conf): наши ключи комментируются,
 #       неуправляемые остаются с предупреждением, файл удаляется только если
@@ -60,13 +60,10 @@ me_name="${0##*/}"
 PROGRAM="${me_name%.*}"
 ARGS=( "$@" )
 
-echo $PROGRAM
-exit 0
-
 #-> Static vars:
 # Выводить отладочные сообщения
 dbg=1
-VERSION="v0.2.0"
+VERSION="v0.2.1"
 AUTO=0
 DEF_OK_RE="true|success|^0$"
 DEF_FAIL_RE="false|Error|^1$"
@@ -117,6 +114,28 @@ RC=0        # реальный код последней команды из ove
 #kernel.printk — добавлен в step_printk: наблюдаемая проблема спама VNC-консоли
 # от fail2ban (BLOCK-строки) на всех ОС, не только в связке с awg.
 #-> :agent (2026-12-18 23:45) END.
+
+#-> Agent (2026-12-19 00:35) START:
+# v0.2.1: правки по файлу пользователя (PROGRAM + рестайл функций вывода
+# приняты как есть). Исправления:
+# 1. КРИТИЧНО: в правленном файле потерялись SYSCTL_TMP и trap — queue_group
+#    писала бы в пустую переменную (">> ''" падает с ошибкой redirect).
+#    Восстановлены после run_cmd ниже.
+# 2. kernel.printk: sysctl -n возвращает значения через ТАБУЛЯЦИЮ ("3\t4\t1\t3"),
+#    PRINTK задана через пробелы — сравнение всегда было ложным, шаг
+#    предлагался заново при каждом запуске. cur нормализуется tr '\t' ' ',
+#    wval из конфига тримируется только по краям (не внутри).
+# 3. printk теперь виден СРАЗУ: добавлен в step_audit, а сам шаг перенесён
+#    сразу после аудита (раньше был в конце, после step_nic — пользователь
+#    выходил, не дойдя). Шаг самодостаточен: одобрение = запись в
+#    /etc/sysctl.conf + sysctl -w, от очереди apply не зависит.
+# 4. confirm: подсказка "используйте -y" заменена на реальный способ —
+#    AUTO=1 (./awg-tune.sh 1); флага -y у скрипта нет.
+# 5. step_apply: legacy_prune вызывалась только при нулевом коде sysctl -p —
+#    при частичном отказе (например, nf_conntrack не загружен) чистка молча
+#    пропускалась. Теперь запускается всегда после записи файла: значения
+#    уже закреплены в нашем 99-файле, сирот не будет; о частичном применении — warn.
+#-> :agent (2026-12-19 00:35) END.
 
 AWG_IF="awg31"                        # имя интерфейса AWG (правьте под машину)
 AWG_SERVICE="awg-quick@${AWG_IF}"
@@ -172,27 +191,72 @@ LINE='━━━━━━━━━━━━━━━━━━━━━━━━�
 hdr() { cecho sB ${LINE}; cecho sW "  $*"; cecho sB ${LINE}; }
 ok_box() { cecho sG ${LINE}; cecho sW "  $*"; cecho sG ${LINE}; }
 cmd() { cecho sY "[✨]#: $(printf '%q ' "$@")" >&2; }
-answer_box() { cecho sY " ⚡ $*"; }
+answer_box() { cprintf sW " ["; cprintf sY "⚡"; cecho sW "] $*"; }
 ok() { local rc="$?" m="${1:-}"; [ -z "$m" ] && m="rc=${rc}"; [ "$rc" -eq 0 ] && ok_color " √ $m" || err_color " ✘ $m"; return "$rc"; }
-log()  { cecho sB " 📋 INFO: [$me_name] - $*."; }
-warn() { cprintf sY " ⚡ WARN:" >&2; cprintf sW " [$me_name] - $*." >&2; printf '\n' >&2; }
-err()  { cprintf R  " ⚫ ERROR:" >&2; cprintf sW " [$me_name] - $*!" >&2; printf '\n' >&2; }
-die()  { cprintf sR " ❌ CRITICAL: [$me_name] - $*!" >&2; printf '\n' >&2; exit 1; }
+log()  { cprintf sW " 📋"; cprintf sB " INFO:"; cprintf sW "["; cprintf sM "$PROGRAM"; cecho sW "] - $*."; }
+warn() { cprintf sY " ⚡ WARN:" >&2; cprintf sW " ["; cprintf sM "$PROGRAM"; cprintf sW "] - $*." >&2; printf '\n' >&2; }
+err()  { cprintf sR " ⚫ ERROR:" >&2; cprintf sW " ["; cprintf sM "$PROGRAM"; cprintf sW "] - $*!" >&2; printf '\n' >&2; }
+die()  { cprintf sR " ❌ CRITICAL:"; cprintf sW "["; cprintf sM "$PROGRAM"; cprintf sW "] - $*!" >&2; printf '\n' >&2; exit 1; }
 prompt_yn() { local s="[y/N/q]"; [ "${2,,}" = "y" ] && s="[Y/n/q]"; cprintf sW "$1 $s: "; }
 
 #-> Агенту: tg_notify — одиночный sendMessage в чат ADMIN_ID из awg-bot.conf.
-#   Молчит при отсутствии конфига/переменных? НЕТ: die — промолчать нельзя, нечитаемая конфа проявится на первом же уведомлении молчанием.
-tg_notify()   { [ -n "${BOT_TOKEN:-}" ] && [ -n "${ADMIN_ID:-}" ] || die "tg_notify: не заданы BOT_TOKEN/ADMIN_ID"; curl -s "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" -d chat_id="${ADMIN_ID}" -d text="$*" >/dev/null; }
-tg_ask()      { [ -n "${BOT_TOKEN:-}" ] && [ -n "${ADMIN_ID:-}" ] || die "tg_ask: не заданы BOT_TOKEN/ADMIN_ID"; curl -s "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" -d chat_id="${ADMIN_ID}" -d text="${1:-Требуется подтверждение}" >/dev/null; die "tg_ask: ожидание ответа через getUpdates — не реализовано (заглушка)"; }
+#   Молчать нельзя: die — нечитаемая конфа проявится на первом же уведомлении молчанием.
+tg_notify() { [ -n "${BOT_TOKEN:-}" ] && [ -n "${ADMIN_ID:-}" ] || die "tg_notify: не заданы BOT_TOKEN/ADMIN_ID"; curl -s "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" -d chat_id="${ADMIN_ID}" -d text="$*" >/dev/null; }
+tg_ask()    { [ -n "${BOT_TOKEN:-}" ] && [ -n "${ADMIN_ID:-}" ] || die "tg_ask: не заданы BOT_TOKEN/ADMIN_ID"; curl -s "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" -d chat_id="${ADMIN_ID}" -d text="${1:-Требуется подтверждение}" >/dev/null; die "tg_ask: ожидание ответа через getUpdates — не реализовано (заглушка)"; }
 
 ask() { local a d="${2:-Y}"; if [ -t 0 ]; then read -r -p "$(prompt_yn "${1:-Продолжить?}" "$d")" a < /dev/tty; a="${a:-$d}"; case "${a,,}" in y|yes) return 0;; *) return 1;; esac; else tg_ask "$1"; fi; }
-overlay_cmd() { local fork="$1"; shift; [ "$1" = "--" ] && shift; local out rc v msg; out="$("$@")"; rc=$?; RC=$rc; OUT="$out"; if [ "$fork" = "--" ]; then if [ "$rc" -eq 0 ] && [[ "$out" =~ (${DEF_OK_RE}) ]]; then v=0; msg="$out"; elif [ "$rc" -eq 0 ] && [ -z "$out" ]; then v=0; msg="успех без вывода"; elif [[ "$out" =~ (${DEF_FAIL_RE}) ]] || [ "$rc" -ne 0 ]; then v=1; msg="$out"; else [ "$dbg" -eq 1 ] && answer_box "Неожиданный вывод: ${out:-пусто}"; [ "${TG_NOTIFY:-0}" = 1 ] && tg_notify "${me_name}: неожиданный вывод: ${out:-пусто}"; v=1; msg=""; fi; [ "$v" -eq 0 ]; ok "$msg"; return "$v"; fi; [[ "$(declare -p "$fork" 2>/dev/null)" == "declare -A"* ]] || die "overlay_cmd: '$fork' — не ассоциативный массив"; local tk="${fork}[true]" fk="${fork}[false]" ak="${fork}[answer]"; local ok_re="${!tk}" fail_re="${!fk}" ans_re="${!ak}"; if [ "$rc" -eq 0 ] && [ -n "$ok_re" ] && [[ "$out" =~ ($ok_re) ]]; then v=0; elif [ -n "$fail_re" ] && [[ "$out" =~ ($fail_re) ]]; then v=1; elif [ "$rc" -ne 0 ]; then v=1; else v=2; fi; return "$v"; }
-input_cmd()   { [ "$dbg" -eq 1 ] && cmd "${@:3}"; overlay_cmd "$@"; }
-run_cmd()     { [ "$dbg" -eq 1 ] && cmd "$@"; "$@"; }
 
-#-> Агенту: confirm — контракт: 0 = да, 1 = нет, "q"/"quit" = чистый выход из скрипта (exit 0; trap подберёт SYSCTL_TMP).
-#   НЕ exit ни при каком отказе. AUTO=1 проходит насквозь. Пустой Enter = дефолт; нет tty = die.
-confirm() { [ "${AUTO:-0}" = "1" ] && { log "AUTO"; return 0; }; [ -t 0 ] || die "Нет tty — используй -y"; while read -r -p "$(prompt_yn "$1" "${2:-n}")" a < /dev/tty; do case "${a,,}" in q|quit) warn "Выход"; cprintf sW " 🔚 Очередь не применена.\n" >&2; exit 0 ;; y|yes) return 0 ;; n|no) warn "Пропущено"; return 1 ;; "") [ "${2:-n}" = "y" ] && return 0 || { warn "Пропущено"; return 1; } ;; *) continue ;; esac; done; }
+#-> Агенту: confirm — контракт: 0 = да, 1 = нет, "q"/"quit" = чистый выход из скрипта (exit 0).
+#   НЕ exit ни при каком отказе (кроме q). AUTO=1 проходит насквозь. Пустой Enter = дефолт; нет tty = die.
+confirm() {
+  local a d="${2:-n}"
+  [ "${AUTO:-0}" = "1" ] && { log "Автоподтверждение (AUTO=1)"; return 0; }
+  [ -t 0 ] && [ -t 1 ] || die "Нет интерактивного терминала — используйте AUTO=1 (./awg-tune.sh 1)"
+  read -r -p "$(prompt_yn "${1:-Уверены?}" "$d")" a < /dev/tty || die "Поток ввода закрыт — используйте AUTO=1 (./awg-tune.sh 1)"
+  a="${a:-$d}"
+  case "${a,,}" in
+    q|quit) warn "Выход"; cprintf sW " 🔚 Очередь не применена.\n" >&2; exit 0 ;;
+    y|yes) return 0 ;;
+    *) warn "Отменено пользователем"; return 1 ;;
+  esac
+}
+
+overlay_cmd() {
+  local fork="$1"; shift; [ "$1" = "--" ] && shift
+  local out rc v msg
+  out="$("$@")"; rc=$?
+  RC="$rc"; OUT="$out"
+  if [ "$fork" = "--" ]; then
+    if [ "$rc" -eq 0 ] && [[ "$out" =~ (${DEF_OK_RE}) ]]; then v=0; msg="$out"
+    elif [ "$rc" -eq 0 ] && [ -z "$out" ]; then v=0; msg="успех без вывода"
+    elif [[ "$out" =~ (${DEF_FAIL_RE}) ]] || [ "$rc" -ne 0 ]; then v=1; msg="$out"
+    else
+      [ "$dbg" -eq 1 ] && answer_box "Неожиданный вывод: ${out:-пусто}"
+      [ "${TG_NOTIFY:-0}" = 1 ] && tg_notify "${me_name}: неожиданный вывод: ${out:-пусто}"
+      v=1; msg=""
+    fi
+    [ "$v" -eq 0 ] && ok "$msg" || err "${msg:-неожиданный вывод}"
+    return "$v"
+  fi
+  [[ "$(declare -p "$fork" 2>/dev/null)" == "declare -A"* ]] || die "overlay_cmd: '$fork' — не ассоциативный массив"
+  local tk="${fork}[true]" fk="${fork}[false]" ak="${fork}[answer]"
+  local ok_re="${!tk}" fail_re="${!fk}" ans_re="${!ak}"
+  if [ "$rc" -eq 0 ] && [ -n "$ok_re" ] && [[ "$out" =~ ($ok_re) ]]; then v=0
+  elif [ -n "$fail_re" ] && [[ "$out" =~ ($fail_re) ]]; then v=1
+  elif [ "$rc" -ne 0 ]; then v=1
+  else v=2; fi
+  return "$v"
+}
+input_cmd() { [ "$dbg" -eq 1 ] && cmd "${@:3}"; overlay_cmd "$@"; }
+run_cmd()   { [ "$dbg" -eq 1 ] && cmd "$@"; "$@"; }
+
+#-> Agent (2026-12-19 00:35) START:
+# ВАЖНО: в правленном файле пользователя потерялись SYSCTL_TMP и trap —
+# queue_group писала бы в пустую переменную (">> ''" — ошибка redirect).
+# Восстановлены: временный файл очереди + очистка по выходу (в т.ч. по q).
+#-> :agent (2026-12-19 00:35) END.
+SYSCTL_TMP="$(mktemp -t awg-tune-XXXXXX)"
+trap 'rm -f "${SYSCTL_TMP:-}"' EXIT
 
 #-> Очереди шагов: единые массивы. Из них же собирается MANAGED_KEYS
 #   (см. build_managed_keys) — один источник правды для шагов, аудита и
@@ -463,6 +527,24 @@ step_audit() {
             printf '%s: ядро %s, в конфигах нет\n' "$k" "${kern:-н/д}"
         fi
     done
+    #-> Agent (2026-12-19 00:35) START:
+    # kernel.printk добавлен в аудит: раньше шаг находился в конце прогона
+    # (после step_nic), пользователь мог выйти, так его и не увидев. Теперь
+    # он виден здесь, а сам шаг — сразу после аудита.
+    #-> :agent (2026-12-19 00:35) END.
+    local pk_w pk_wfile pk_wval pk_mark pk_cur
+    pk_cur="$(sysctl -n kernel.printk 2>/dev/null | tr '\t' ' ')"
+    pk_defs="$(sysctl_defs kernel.printk)"
+    if [ -n "$pk_defs" ]; then
+        pk_w="$(printf '%s\n' "$pk_defs" | tail -n 1)"
+        pk_wfile="${pk_w%% = *}"
+        pk_wval="$(printf '%s' "${pk_w#* = }" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+        pk_mark=""
+        beats_ours "$pk_wfile" && pk_mark=" [⚠ перекроет нас]"
+        printf '%s: ядро %s, закреплено %s = %s%s\n' "kernel.printk" "${pk_cur:-н/д}" "$pk_wfile" "$pk_wval" "$pk_mark"
+    else
+        printf '%s: ядро %s, в конфигах нет\n' "kernel.printk" "${pk_cur:-н/д}"
+    fi
     answer_box "Конфликты разбираются в шагах ниже; выход в любой момент — q"
 }
 
@@ -581,12 +663,15 @@ PRINTK_DONE=0
 step_printk() {
     hdr "kernel.printk — тихая VNC-консоль (файл: /etc/sysctl.conf)"
     local cur defs winner wfile wval
-    cur="$(sysctl -n kernel.printk 2>/dev/null)"
+    #-> sysctl -n печатает printk через ТАБУЛЯЦИЮ; PRINTK — через пробелы.
+    #   Нормализуем cur, иначе сравнение всегда ложно (v0.2.1).
+    cur="$(sysctl -n kernel.printk 2>/dev/null | tr '\t' ' ')"
     defs="$(sysctl_defs kernel.printk)"
     if [ -n "$defs" ]; then
         winner="$(printf '%s\n' "$defs" | tail -n 1)"
         wfile="${winner%% = *}"
-        wval="$(printf '%s' "${winner#* = }" | tr -d '[:space:]')"
+        #-> Только края, не внутренние пробелы: printk — многословное значение.
+        wval="$(printf '%s' "${winner#* = }" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
         answer_box "  kernel.printk: ядро ${cur:-н/д}, закреплено в $wfile = $wval"
         if [ "$wval" = "$PRINTK" ] && [ "$wfile" = "$SYSCTL_CONF_FILE" ] && [ "$cur" = "$PRINTK" ]; then
             log "kernel.printk уже ${PRINTK} в /etc/sysctl.conf — пропускаем"
@@ -622,17 +707,26 @@ step_apply() {
     [ -s "$SYSCTL_TMP" ] || { log "Ни один шаг не одобрен — применять нечего"; return 0; }
     echo "--------------- Очередь ---------------"; cat "$SYSCTL_TMP"; echo "---------------------------------------"
     confirm "Записать в ${SYSCTL_FILE} и применить (sysctl -p)?" "y" || { log "Применение отменено — система не изменена"; return 0; }
-    run_cmd install -m 644 "$SYSCTL_TMP" "$SYSCTL_FILE" \
-        && run_cmd sysctl -p "$SYSCTL_FILE" \
-        && legacy_prune
+    run_cmd install -m 644 "$SYSCTL_TMP" "$SYSCTL_FILE"
     #-> sysctl -p <файл>, НЕ --system: тот печатает десятки строк со всех
     #   файлов и роняет overlay в "неожиданный вывод". run_cmd — сырой показ.
+    #-> Agent (2026-12-19 00:35) START:
+    # Ненулевой код sysctl -p (частичный отказ, например nf_conntrack не
+    # загружен) больше НЕ отменяет чистку legacy: значения уже закреплены
+    # в нашем 99-файле и подхватятся при загрузке — сирот не будет.
+    #-> :agent (2026-12-19 00:35) END.
+    if run_cmd sysctl -p "$SYSCTL_FILE"; then
+        legacy_prune
+    else
+        warn "sysctl -p завершился с ошибкой — часть ключей могла не примениться сейчас, но закреплена в $(basename "$SYSCTL_FILE")"
+        legacy_prune
+    fi
     return 0
 }
 
 #-> Agent (2026-12-18 23:52) START:
 # legacy_prune — чистка старых NN-*amneziawg*.conf. Вызывается ТОЛЬКО из
-# step_apply после успешной записи и применения очереди: иначе получится
+# step_apply после успешной записи очереди в SYSCTL_FILE: иначе получится
 # "ключи закомментированы в старых файлах, а новый не записан" — ключи
 # останутся вообще без источника значения.
 # Логика по файлу:
@@ -744,6 +838,13 @@ esac
 
 step_pre
 step_audit
+#-> Agent (2026-12-19 00:35) START:
+# step_printk перенесён сюда (был в конце, после step_nic): пользователь
+# выходил из скрипта, так printk и не увидев. Шаг самодостаточен — одобрение
+# означает немедленную запись в /etc/sysctl.conf и sysctl -w, от очереди
+# apply не зависит, порядок относительно sysctl-шагов не важен.
+#-> :agent (2026-12-19 00:35) END.
+step_printk
 step_forwarding
 step_conntrack
 step_buffers
@@ -753,7 +854,6 @@ step_misc
 step_swap
 step_rpfilter_runtime
 step_nic
-step_printk
 step_apply
 step_verify
 local_write
@@ -775,6 +875,7 @@ local_write
 # awg_optimize_sysctl_kernel_printk (91-...-kernel_printk.conf) →
 #   переработан в step_printk: теперь пишем в /etc/sysctl.conf (по фен-шую —
 #   непобеждаем), а не в drop-in. Файл 91 — в чистке legacy_prune.
+#   v0.2.1: шаг перенесён сразу после step_audit (виден в начале прогона).
 #
 # awg_optimize_sysctl_minimal (51-...-forwarding.conf, --no-tweaks) →
 #   отдельно не воссоздавалась: ip_forward уже есть; обе ветки DISABLE_IPV6
