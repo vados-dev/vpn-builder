@@ -105,3 +105,79 @@ IPv6: если раздаёшь — обзаведись и v6-семейств�
 А если цель проще — «принимать всё, кроме дефолта» (например, ты доверяешь 33 и не хочешь усложнять), тогда текущего одного правила достаточно, и оно своё дело делает.
 
 Кстати, проверь после применения: /routing filter rule print покажет, как правило реально записалось, а /routing bgp session print — поднялась ли сессия с 33. Если сессия Established, но маршрутов ноль — почти наверняка сработал фильтр агрессивно и режет больше, чем надо (или 33 ничего не анонсирует).
+
+### Firewall
+
+TCP 179 — это BGP. Соседи сами договорятся, кто кем инициирует (обычно успевает тот, у кого `router-id` меньше; по сути, обе стороны слушают).
+
+На RouterOS это правило в input (если у тебя туннельный линк `10.30.30.0/24` не подпадает под дефолтные зоны — что почти наверняка так):
+
+```rsc
+/ip firewall filter add chain=input protocol=tcp dst-port=179 \
+    src-address=10.30.30.33 action=accept \
+    comment="BGP from 10.30.30.33" place-before=0
+```
+
+Обрати внимание:
+
+`src-address` я специально заузил до 33 — открывать 179 всем подряд не надо: порт по миру открыт = любой желающий может попробовать установить сессию и подсунуть маршруты (твои фильтры ru-in их отсеют, но зачем зря кормить). Если сессию инициирует только одна сторона, второй стороне вообще можно не слушать снаружи — TCP-сессия будет считаться established после первого же пакета;
+правило ставь выше дропающего `input` (`place-before` — или вручную в `print`, найди индекс);
+если на 33-м тоже MikroTik — симметричное правило с `src-address=10.30.30.81`.
+И ключевой момент: если между 81 и 33 ходит WireGuard-туннель (а у тебя скорее всего так, раз дома хаб на WG), то файрволлы на самих роутерах видят уже расшифрованный трафик внутри интерфейса `wg`. Если у тебя на input-цепочке WG-интерфейс открыт целиком (`in-interface=wg0 accept`) — отдельное правило под 179 может не понадобиться. А вот UDP-порт самого WireGuard (обычно `51820` или твой кастомный) должен быть открыт на обоих концах — иначе туннель не поднимется и BGP не о чём будет спрашивать.
+
+Быстрая проверка после правила:
+
+```rsc
+/routing bgp session print
+```
+
+# CentOS
+
+```bash
+firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address="10.30.30.81" port port="179" protocol="tcp" accept'
+firewall-cmd --reload
+```
+
+Делаем по порядку:
+
+1. В `/etc/frr/daemons` — убедись, что стоит `bgpd=yes`. Если не менял — меняй.
+
+2. Весь конфиг — в `frr.conf`:
+
+```bash
+cat > /etc/frr/frr.conf << 'EOF'
+frr version 10.1
+frr defaults traditional
+hostname centos-33
+log syslog
+
+router bgp 65010
+ bgp router-id 10.30.30.33
+ no bgp ebgp-requires-policy
+ neighbor 10.30.30.81 remote-as 65001
+ !
+ address-family ipv4 unicast
+  neighbor 10.30.30.81 activate
+  neighbor 10.30.30.81 soft-reconfiguration inbound
+ exit-address-family
+EOF
+chown frr:frr /etc/frr/frr.conf
+chmod 640 /etc/frr/frr.conf
+```
+
+3. Перезапуск и диагностика:
+
+```bash
+systemctl restart frr
+systemctl status frr | grep bgpd   # в списке Running daemons должен появиться bgpd
+ss -ltnp | grep :179               # теперь порт должен слушать
+vtysh -c "show bgp summary"        # сосед 10.30.30.81 и его состояние
+Если после restart в status bgpd по-прежнему не появился — смотри, что скажет демон:
+```
+```bash
+journalctl -u frr -n 50 --no-pager
+/usr/lib/frr/bgpd -C -f /etc/frr/frr.conf   # проверка синтаксиса конфига, "EXIT CODE 0" = всё чисто
+```
+Классические причины молчания: `bgpd` не включён в daemons, SELinux злится на свежесозданный файл (лечится `restorecon -v /etc/frr/frr.conf`) или синтаксическая ошибка в конфиге.
+
+Кстати, тот же принцип «один frr.conf на всех» распространяется и на zebra — если захочешь потом анонсировать маршруты обратно на MikroTik, `ip route` и статика через vtysh тоже лягут в этот же файл.
