@@ -191,8 +191,8 @@ fw_service="firewalld.service"
 fwctl_exec="systemctl"
 
 #-> Telegram bot vars:
-TG_NOTIFY=1
-TG_CONFIG="/etc/awg-bot.conf"
+TG_NOTIFY=0
+#TG_CONFIG="/etc/awg-bot.conf"
 
 LINE='━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━'
 hdr() { cecho sB ${LINE}; cecho sW "  $*"; cecho sB ${LINE}; }
